@@ -294,6 +294,30 @@ BRRR::skrrrahh("soulja")
 
 vulture_features |> project_features(feature_set = "collins") |> plot()
 
+projection_params("UMAP") # table of settings, defaults, allowed ranges and what each does
+
+project_features(
+  vulture_features,
+  norm_method = "RobustSigmoid",
+  low_dim_method = "UMAP",
+  params = list(n_neighbors = 50, min_dist = 0.02)
+) |>
+  plot(colour_by = "label")
+
+tic()
+vf_red <- calc_features(
+  vultures_tsbl,
+  c(acc_x, acc_y, acc_z),
+  feature_set = c(
+    "yu_reduced"
+  ),
+  catch24 = FALSE,
+  sensors = vulture_sensors,
+  winlen_dba_s = 1,
+  fs = 20,
+  seed = 123
+)
+toc()
 
 # use feature_sets with a given feature set to check what features it includes
 feature_sets("eikelboom") # what a set contains
@@ -818,7 +842,42 @@ cats_unlab_features %>%
 
 tic()
 scr_vf <- screen_features(vulture_features) # default K sweep 2–12
+scr_vf_red <- screen_features(vf_red, norm_method = "zScore") # default K sweep 2–12
 toc()
+
+vult_cl <- add_clusters(vultures_tsbl, scr_vf, k = 5)
+
+# plot_signal with clusters highlighted
+plot_signal(
+  vult_cl,
+  c(acc_x, acc_y, acc_z),
+  mode = "individuals",
+  behaviour = "Standing",
+  shade_by = "cluster_k5",
+  #bouts_per_block = 30,
+  #  arrange_by_shade = TRUE,
+  fs = 20
+)
+
+plot_signal(
+  vult_cl,
+  c(acc_x, acc_y, acc_z),
+  mode = "individuals",
+  behaviour = "Flapping",
+  shade_by = "cluster_k5",
+  #bouts_per_block = 30,
+  #  arrange_by_shade = TRUE,
+  fs = 20
+)
+
+plot_signal(
+  vult_cl,
+  c(acc_x, acc_y, acc_z),
+  mode = "behaviours",
+  id = "202378",
+  shade_by = "cluster_k5",
+  fs = 20
+)
 
 # 274.37 sec - 5 mins!
 scr_vf # summary, incl. the largest stable K
@@ -830,6 +889,87 @@ plot(scr_vf, "clusters", k = 2)
 plot(scr_vf, "clusters", k = 3)
 plot(scr_vf, "clusters", k = 5)
 plot(scr_vf, "clusters", k = 6)
+
+# checking dip_stat and multimodality for given features
+
+feats <- c("stat__acc_z__sd", "freq__acc_z__entropy", "stat__acc_y__mean")
+
+vulture_features |>
+  dplyr::select(label, dplyr::all_of(feats)) |>
+  tidyr::pivot_longer(-label, names_to = "feature") |>
+  dplyr::left_join(
+    dplyr::select(scr_vf$summary, feature, dip_stat, dip_p),
+    by = "feature"
+  ) |>
+  dplyr::mutate(
+    feature = sprintf("%s\ndip = %.3f, p = %.2g", feature, dip_stat, dip_p)
+  ) |>
+  ggplot(aes(value, fill = label)) +
+  geom_histogram(bins = 80) +
+  facet_wrap(~feature, scales = "free") +
+  theme_bw() +
+  scale_x_log10()
+# for sd-type features, add + scale_x_log10()
+
+# plot_feature_dist
+# chosen features, bars stacked by behaviour
+plot_feature_dist(
+  vulture_features,
+  c("stat__acc_z__sd", "freq__acc_z__entropy", "stat__acc_y__mean"),
+  scr = scr_vf,
+  fill_by = "label"
+)
+
+# top 6 representatives by dip_stat, with fitted mixture components overlaid
+plot_feature_dist(
+  vulture_features,
+  scr = scr_vf,
+  top = 6,
+  by = "dip_stat",
+  gmm = TRUE
+)
+
+# one feature, one panel per bird, to check within_id_multimodal by eye
+plot_feature_dist(
+  vulture_features,
+  "stat__acc_y__mean",
+  scr = scr_vf,
+  by_id = TRUE,
+  fill_by = "label"
+)
+
+# loads of panels if loads of ids, so also can specify given ids
+# one panel per chosen bird, in the order you give
+plot_feature_dist(
+  vulture_features,
+  "stat__acc_y__mean",
+  scr = scr_vf,
+  by_id = TRUE,
+  ids = c("202373", "202385", "3"),
+  fill_by = "label"
+)
+
+# one bird (or several) pooled into a single distribution, any number of features
+plot_feature_dist(
+  vulture_features,
+  c("stat__acc_y__mean", "stat__acc_z__sd"),
+  ids = "202373",
+  fill_by = "label"
+)
+
+# sd-type features: peaks hidden in a long tail often show on a log axis
+plot_feature_dist(
+  vulture_features,
+  "stat__acc_z__sd",
+  scale = "log",
+  fill_by = "label"
+)
+
+# where the test and your eye may disagree: "significant" but tiny dips
+odd <- scr_vf$summary |>
+  dplyr::filter(is_representative, dip_p < 0.01, dip_stat < 0.01) |>
+  dplyr::pull(feature)
+plot_feature_dist(vulture_features, head(odd, 6), scr = scr_vf)
 
 # we can see standing is largely split into 3 main clusters - how come?
 scr_vf$assignments |>
@@ -885,6 +1025,16 @@ plot_signal(
 )
 
 # one cluster, every bird
+
+plot_signal(
+  vult_cl_vf1,
+  c(acc_x, acc_y, acc_z),
+  mode = "individuals",
+  behaviour = "2",
+  label_col = "cluster_k5",
+  fs = 20
+)
+
 plot_signal(
   vult_cl_vf1,
   c(acc_x, acc_y, acc_z),
@@ -907,8 +1057,9 @@ plot_signal(
 #####
 #### rerun screen_features with z-score normalisation and see impact
 tic()
-scr_vf2 <- screen_features(vulture_features, norm_method = "zScore") # default K sweep 2–12
+scr_vf <- screen_features(vulture_features, norm_method = "zScore") # default K sweep 2–12
 toc()
+
 
 scr_vf2 # summary, incl. the largest stable K
 scr_vf2$summary # one row per feature, all criteria

@@ -455,17 +455,30 @@ make_bouts <- function(
 #
 # Colours: dyEvent lines and labels are black. Series use a colour-blind-safe
 #   palette chosen to keep >= 3:1 contrast on a white background.
+#
+# Second grouping (`shade_by`), any mode
+#   Pale background bands, one colour per value of a column (a cluster from
+#   add_clusters(), label, attachment ...), with a colour key under the title
+#   and the value in the hover text. Bands follow runs of consecutive rows
+#   with the same value; on a clock axis they also break at recording gaps,
+#   so a gap is never shaded. NA is left unshaded.
+#   e.g. blocks = behaviours, shading = clusters:
+#     plot_signal(x, acc_x:acc_z, mode = "behaviours", id = "202385",
+#                 shade_by = "cluster_k5", fs = 20)
+#   and a "clusters mode" is just label_col = "cluster_k5".
+#
+# Overviews (modes "behaviours" and "individuals")
+#   bouts_per_block = n  draws at most n randomly chosen bouts per block (per
+#                        behaviour, or per individual), in their original
+#                        order: large patterns without hundreds of thousands
+#                        of points. `seed` makes the choice repeatable.
+#   arrange_by_shade     within each block, puts bouts with the same
+#                        `shade_by` value next to each other (then original
+#                        order), so each block reads as contiguous bands.
 
-.series_cols <- c(
-    "#0072B2",
-    "#D55E00",
-    "#009E73",
-    "#AA3377",
-    "#332288",
-    "#999933",
-    "#7A3B00"
-)
-.na_label <- "NA (unlabelled)"
+.series_cols <- c("#0072B2", "#D55E00", "#009E73", "#AA3377",
+                  "#332288", "#999933", "#7A3B00")
+.na_label    <- "NA (unlabelled)"
 
 #' Interactive dygraph views of a tidy sensor tsibble
 #'
@@ -481,7 +494,16 @@ make_bouts <- function(
 #'                  Use `NA` to view unlabelled rows.
 #' @param fs        Sampling rate in Hz. Only used for stitched axes, where it
 #'                  turns the sample counter into seconds.
-#' @param id_col,label_col Names of the id and label columns.
+#' @param id_col,label_col Names of the id and label columns. Any column that
+#'                  is constant within bouts can serve as `label_col`, e.g. a
+#'                  cluster column from add_clusters().
+#' @param shade_by  Optional column name: shade the background by its values
+#'                  (see the file header). Works in every mode.
+#' @param bouts_per_block Optional: at most this many randomly chosen bouts per
+#'                  block ("behaviours" and "individuals" modes).
+#' @param arrange_by_shade Within each block, group bouts by their `shade_by`
+#'                  value ("behaviours" and "individuals" modes).
+#' @param seed      Seed for `bouts_per_block` sampling (NULL: no reseeding).
 #' @param main      Plot title. A sensible default is built if `NULL`.
 #'
 #' @return A dygraphs htmlwidget.
@@ -491,300 +513,372 @@ make_bouts <- function(
 #'             mode = "behaviours", id = "202367", fs = 20)
 #' plot_signal(vultures_tsbl, acc_x:acc_z,
 #'             mode = "individuals", behaviour = "Standing", fs = 20)
-plot_signal <- function(
-    data,
-    cols,
-    mode = c("time", "behaviours", "individuals"),
-    id = NULL,
-    behaviour = NULL,
-    fs = NULL,
-    id_col = "id",
-    label_col = "label",
-    main = NULL
-) {
-    mode <- match.arg(mode)
+#' # with clusters (add_clusters() is in screen_features.R)
+#' vult_cl <- add_clusters(vultures_tsbl, scr_vf, k = 5)
+#' plot_signal(vult_cl, acc_x:acc_z, mode = "individuals", behaviour = "Standing",
+#'             shade_by = "cluster_k5", bouts_per_block = 30,
+#'             arrange_by_shade = TRUE, fs = 20)
+#' plot_signal(vult_cl, acc_x:acc_z, mode = "behaviours", id = "202385",
+#'             label_col = "cluster_k5", shade_by = "label", fs = 20)
+plot_signal <- function(data,
+                        cols,
+                        mode      = c("time", "behaviours", "individuals"),
+                        id        = NULL,
+                        behaviour = NULL,
+                        fs        = NULL,
+                        id_col    = "id",
+                        label_col = "label",
+                        shade_by  = NULL,
+                        bouts_per_block  = NULL,
+                        arrange_by_shade = FALSE,
+                        seed      = 1,
+                        main      = NULL) {
 
-    if (!tsibble::is_tsibble(data)) {
-        rlang::abort("`data` must be a tsibble in the tidy sensor format.")
+  mode <- match.arg(mode)
+
+  if (!tsibble::is_tsibble(data)) {
+    rlang::abort("`data` must be a tsibble in the tidy sensor format.")
+  }
+  if (missing(cols)) {
+    rlang::abort(c(
+      "Say which data streams to plot.",
+      i = "e.g. `cols = acc_x` or `cols = c(acc_x, acc_y, acc_z)`."
+    ))
+  }
+
+  idx_col <- tsibble::index_var(data)
+  keys    <- tsibble::key_vars(data)
+  df      <- tibble::as_tibble(data)
+
+  # ---- which streams ---------------------------------------------------------
+  sig <- names(tidyselect::eval_select(rlang::enquo(cols), df))
+  if (length(sig) == 0) rlang::abort("`cols` selected no columns.")
+  bad <- sig[!vapply(df[sig], is.numeric, logical(1))]
+  if (length(bad)) {
+    rlang::abort(paste0("These `cols` are not numeric: ", paste(bad, collapse = ", ")))
+  }
+
+  # ---- column checks ---------------------------------------------------------
+  if (!id_col %in% names(df)) {
+    rlang::abort(paste0("No id column called `", id_col, "`. Set `id_col`."))
+  }
+  if (mode != "time" && !label_col %in% names(df)) {
+    rlang::abort(paste0("Mode \"", mode, "\" needs a label column; `", label_col,
+                        "` not found. Set `label_col`."))
+  }
+  if (!is.null(shade_by)) {
+    if (!is.character(shade_by) || length(shade_by) != 1) {
+      rlang::abort("`shade_by` must be a single column name, e.g. shade_by = \"cluster_k5\".")
     }
-    if (missing(cols)) {
-        rlang::abort(c(
-            "Say which data streams to plot.",
-            i = "e.g. `cols = acc_x` or `cols = c(acc_x, acc_y, acc_z)`."
-        ))
+    if (!shade_by %in% names(df)) {
+      rlang::abort(c(paste0("No column `", shade_by, "` to shade by."),
+                     i = "For clusters, add one first: add_clusters(data, scr, k = 5)."))
     }
+  }
+  if (mode == "time" && (!is.null(bouts_per_block) || isTRUE(arrange_by_shade))) {
+    rlang::abort(c("`bouts_per_block` and `arrange_by_shade` rearrange bouts, so they only apply to modes \"behaviours\" and \"individuals\".",
+                   i = "To arrange one individual's bouts by cluster, use mode = \"behaviours\" with label_col = \"cluster_k5\"."))
+  }
+  if (isTRUE(arrange_by_shade) && is.null(shade_by)) {
+    rlang::abort("`arrange_by_shade = TRUE` needs `shade_by`.")
+  }
+  if (!is.null(bouts_per_block) &&
+      (!is.numeric(bouts_per_block) || length(bouts_per_block) != 1 || bouts_per_block < 1)) {
+    rlang::abort("`bouts_per_block` must be a single number >= 1.")
+  }
 
-    idx_col <- tsibble::index_var(data)
-    keys <- tsibble::key_vars(data)
-    df <- tibble::as_tibble(data)
+  has_clock <- inherits(df[[idx_col]], c("POSIXct", "Date"))
+  ord       <- c(setdiff(keys, id_col), idx_col)  # within-individual ordering
+  sort_rows <- function(d, ...) {
+    d[do.call(order, c(list(...), unname(as.list(d[ord])))), , drop = FALSE]
+  }
 
-    # ---- which streams ---------------------------------------------------------
-    sig <- names(tidyselect::eval_select(rlang::enquo(cols), df))
-    if (length(sig) == 0) {
-        rlang::abort("`cols` selected no columns.")
-    }
-    bad <- sig[!vapply(df[sig], is.numeric, logical(1))]
-    if (length(bad)) {
-        rlang::abort(paste0(
-            "These `cols` are not numeric: ",
-            paste(bad, collapse = ", ")
-        ))
-    }
+  blocks       <- NULL  # per-row block name, for dyEvent modes
+  block_levels <- NULL  # block order along the x-axis
 
-    # ---- column checks ---------------------------------------------------------
-    if (!id_col %in% names(df)) {
-        rlang::abort(paste0(
-            "No id column called `",
-            id_col,
-            "`. Set `id_col`."
-        ))
-    }
-    if (mode != "time" && !label_col %in% names(df)) {
-        rlang::abort(paste0(
-            "Mode \"",
-            mode,
-            "\" needs a label column; `",
-            label_col,
-            "` not found. Set `label_col`."
-        ))
-    }
+  # ---- build the data for each mode -----------------------------------------
+  if (mode == "time") {
+    id <- .pick_one_id(df, id, id_col)
+    d  <- sort_rows(df[as.character(df[[id_col]]) == id, , drop = FALSE])
+    default_main <- paste0("ID ", id)
 
-    has_clock <- inherits(df[[idx_col]], c("POSIXct", "Date"))
-    ord <- c(setdiff(keys, id_col), idx_col) # within-individual ordering
-    sort_rows <- function(d, ...) {
-        d[do.call(order, c(list(...), unname(as.list(d[ord])))), , drop = FALSE]
-    }
+  } else if (mode == "behaviours") {
+    id  <- .pick_one_id(df, id, id_col)
+    d   <- sort_rows(df[as.character(df[[id_col]]) == id, , drop = FALSE])
+    lab <- as.character(d[[label_col]])
 
-    blocks <- NULL # per-row block name, for dyEvent modes
-    block_levels <- NULL # block order along the x-axis
-
-    # ---- build the data for each mode -----------------------------------------
-    if (mode == "time") {
-        id <- .pick_one_id(df, id, id_col)
-        d <- sort_rows(df[as.character(df[[id_col]]) == id, , drop = FALSE])
-        default_main <- paste0("ID ", id)
-    } else if (mode == "behaviours") {
-        id <- .pick_one_id(df, id, id_col)
-        d <- sort_rows(df[as.character(df[[id_col]]) == id, , drop = FALSE])
-        lab <- as.character(d[[label_col]])
-
-        known <- if (is.factor(d[[label_col]])) {
-            levels(droplevels(d[[label_col]]))
-        } else {
-            sort(unique(lab[!is.na(lab)]))
-        }
-        block_levels <- c(known, if (anyNA(lab)) .na_label)
-        blocks <- ifelse(is.na(lab), .na_label, lab)
-
-        o <- order(match(blocks, block_levels)) # stable: keeps bout/sample order
-        d <- d[o, , drop = FALSE]
-        blocks <- blocks[o]
-        default_main <- paste0(
-            "ID ",
-            id,
-            " \u00b7 ",
-            if (length(block_levels) == 1) {
-                block_levels
-            } else {
-                "arranged by behaviour"
-            }
-        )
+    known <- if (is.factor(d[[label_col]])) {
+      levels(droplevels(d[[label_col]]))
     } else {
-        # "individuals"
-        if (length(behaviour) != 1) {
-            labs <- unique(as.character(df[[label_col]]))
-            rlang::abort(c(
-                "Supply a single `behaviour` for mode \"individuals\".",
-                i = paste0(
-                    "Labels in the data: ",
-                    paste(ifelse(is.na(labs), "NA", labs), collapse = ", ")
-                )
-            ))
-        }
-        lab <- df[[label_col]]
-        keep <- if (is.na(behaviour)) {
-            is.na(lab)
-        } else {
-            !is.na(lab) & as.character(lab) == as.character(behaviour)
-        }
-        d <- df[keep, , drop = FALSE]
-        if (!is.null(id)) {
-            d <- d[
-                as.character(d[[id_col]]) %in% as.character(id),
-                ,
-                drop = FALSE
-            ]
-        }
-        if (nrow(d) == 0) {
-            rlang::abort("No rows match that `behaviour` (and `id`, if given).")
-        }
-
-        present <- unique(as.character(d[[id_col]]))
-        block_levels <- if (is.null(id)) {
-            sort(present)
-        } else {
-            intersect(as.character(id), present)
-        }
-        d <- sort_rows(d, match(as.character(d[[id_col]]), block_levels))
-        blocks <- as.character(d[[id_col]])
-        default_main <- paste0(
-            "Behaviour: ",
-            if (is.na(behaviour)) "unlabelled" else behaviour,
-            " \u00b7 ",
-            if (length(block_levels) == 1) {
-                paste0("ID ", block_levels)
-            } else {
-                "all individuals"
-            }
-        )
+      sort(unique(lab[!is.na(lab)]))
     }
+    block_levels <- c(known, if (anyNA(lab)) .na_label)
+    blocks       <- ifelse(is.na(lab), .na_label, lab)
 
+    o      <- order(match(blocks, block_levels))  # stable: keeps bout/sample order
+    d      <- d[o, , drop = FALSE]
+    blocks <- blocks[o]
+    default_main <- paste0("ID ", id, " \u00b7 ",
+                           if (length(block_levels) == 1) block_levels else "arranged by behaviour")
+
+  } else {  # "individuals"
+    if (length(behaviour) != 1) {
+      labs <- unique(as.character(df[[label_col]]))
+      rlang::abort(c(
+        "Supply a single `behaviour` for mode \"individuals\".",
+        i = paste0("Labels in the data: ",
+                   paste(ifelse(is.na(labs), "NA", labs), collapse = ", "))
+      ))
+    }
+    lab  <- df[[label_col]]
+    keep <- if (is.na(behaviour)) {
+      is.na(lab)
+    } else {
+      !is.na(lab) & as.character(lab) == as.character(behaviour)
+    }
+    d <- df[keep, , drop = FALSE]
+    if (!is.null(id)) d <- d[as.character(d[[id_col]]) %in% as.character(id), , drop = FALSE]
     if (nrow(d) == 0) {
-        rlang::abort("No rows to plot for that selection.")
-    }
-    if (nrow(d) > 2e5) {
-        rlang::inform(paste0(
-            format(nrow(d), big.mark = ","),
-            " points; the dygraph may be slow to draw."
-        ))
+      rlang::abort("No rows match that `behaviour` (and `id`, if given).")
     }
 
-    # ---- x-axis ----------------------------------------------------------------
-    use_clock <- mode == "time" && has_clock
-    if (use_clock) {
-        x <- d[[idx_col]]
-        xlab <- "Time"
-    } else {
-        n <- nrow(d)
-        x <- if (is.null(fs)) seq_len(n) else (seq_len(n) - 1) / fs
-        xlab <- if (is.null(fs)) "Stitched sample" else "Stitched time (s)"
+    present      <- unique(as.character(d[[id_col]]))
+    block_levels <- if (is.null(id)) sort(present) else intersect(as.character(id), present)
+    d      <- sort_rows(d, match(as.character(d[[id_col]]), block_levels))
+    blocks <- as.character(d[[id_col]])
+    default_main <- paste0(if (label_col == "label") "Behaviour" else label_col, ": ",
+                           if (is.na(behaviour)) "unlabelled" else behaviour,
+                           " \u00b7 ",
+                           if (length(block_levels) == 1) paste0("ID ", block_levels) else "all individuals")
+  }
+
+  if (nrow(d) == 0) rlang::abort("No rows to plot for that selection.")
+
+  # ---- overviews: sample bouts per block, group by shade within blocks -------
+  if (!is.null(blocks) && !is.null(bouts_per_block)) {
+    bout_key <- do.call(paste, c(unname(as.list(d[keys])), sep = "\r"))
+    if (!is.null(seed)) set.seed(seed)
+    keep <- unlist(lapply(split(seq_along(bout_key), factor(blocks, levels = block_levels)), function(r) {
+      u <- unique(bout_key[r])
+      if (length(u) > bouts_per_block) u <- sample(u, bouts_per_block)
+      r[bout_key[r] %in% u]
+    }), use.names = FALSE)
+    keep   <- sort(keep)                         # original order kept
+    n_was  <- length(unique(bout_key))
+    d      <- d[keep, , drop = FALSE]
+    blocks <- blocks[keep]
+    rlang::inform(paste0("Showing ", length(unique(bout_key[keep])), " of ", n_was,
+                         " bouts (at most ", bouts_per_block, " per block)."))
+  }
+  if (!is.null(blocks) && isTRUE(arrange_by_shade)) {
+    sv <- d[[shade_by]]
+    sl <- .shade_levels(sv)
+    o  <- order(match(blocks, block_levels), match(as.character(sv), sl), seq_along(blocks))
+    d      <- d[o, , drop = FALSE]
+    blocks <- blocks[o]
+  }
+  if (nrow(d) > 2e5) {
+    rlang::inform(paste0(format(nrow(d), big.mark = ","),
+                         " points; the dygraph may be slow to draw.",
+                         if (is.null(bouts_per_block) && mode != "time") " Try `bouts_per_block`." else ""))
+  }
+
+  # ---- x-axis ----------------------------------------------------------------
+  use_clock <- mode == "time" && has_clock
+  if (use_clock) {
+    x    <- d[[idx_col]]
+    xlab <- "Time"
+  } else {
+    n    <- nrow(d)
+    x    <- if (is.null(fs)) seq_len(n) else (seq_len(n) - 1) / fs
+    xlab <- if (is.null(fs)) "Stitched sample" else "Stitched time (s)"
+  }
+
+  # ---- shading (second grouping) ---------------------------------------------
+  shade <- NULL
+  if (!is.null(shade_by)) {
+    sv  <- d[[shade_by]]
+    s   <- as.character(sv)
+    # colours from ALL values in the data, so a value keeps its colour across
+    # plots (cluster 3 is the same colour for every bird); key = values shown
+    lev_all <- .shade_levels(df[[shade_by]])
+    pal_all <- .shade_cols(length(lev_all))
+    shown   <- lev_all %in% s
+    lev <- lev_all[shown]; pal <- pal_all[shown]
+    if (!length(lev)) rlang::inform(paste0("`", shade_by, "` is NA for every row shown; nothing to shade."))
+    # runs of the same value, broken at block boundaries and (clock axis) gaps
+    brk <- c(TRUE, s[-1] != s[-length(s)] | is.na(s[-1]) != is.na(s[-length(s)]))
+    brk[is.na(brk)] <- TRUE
+    if (!is.null(blocks)) brk <- brk | c(TRUE, blocks[-1] != blocks[-length(blocks)])
+    gap <- rep(FALSE, length(x))
+    if (use_clock && length(x) > 1) {
+      dx  <- as.numeric(diff(x), units = "secs")
+      gap <- c(FALSE, dx > 3 * stats::median(dx))
+      brk <- brk | gap
     }
-
-    # ---- dygraph ---------------------------------------------------------------
-    mat <- as.matrix(d[sig])
-    main <- main %||% default_main
-
-    g <- if (use_clock) {
-        dygraphs::dygraph(xts::xts(mat, order.by = x), main = main, xlab = xlab)
-    } else {
-        dygraphs::dygraph(
-            data.frame(x = x, mat, check.names = FALSE),
-            main = main,
-            xlab = xlab
-        )
+    st <- which(brk)
+    en <- c(st[-1] - 1, length(x))
+    # a band runs to the next row's x unless a gap follows, so bands touch
+    nxt <- pmin(en + 1, length(x))
+    to  <- x[ifelse(en < length(x) & !gap[nxt], nxt, en)]
+    shade <- list(levels = lev, cols = pal,
+                  runs = tibble::tibble(from = x[st], to = to, value = s[st]))
+    shade$runs <- shade$runs[!is.na(shade$runs$value), ]
+    if (nrow(shade$runs) > 5000) {
+      rlang::inform(paste0(format(nrow(shade$runs), big.mark = ","),
+                           " shaded bands; drawing may be slow (try `bouts_per_block` or `arrange_by_shade`)."))
     }
+  }
 
-    g <- g |>
-        dygraphs::dyOptions(
-            colors = rep_len(.series_cols, length(sig)),
-            useDataTimezone = use_clock
-        ) |>
-        dygraphs::dyRangeSelector()
+  # ---- dygraph ---------------------------------------------------------------
+  mat  <- as.matrix(d[sig])
+  main <- main %||% default_main
 
-    # ---- dyEvent per block (behaviour or individual) ---------------------------
-    if (!is.null(blocks)) {
-        pos <- x[match(block_levels, blocks)]
 
-        g <- purrr::reduce(
-            seq_along(block_levels),
-            function(g, i) {
-                dygraphs::dyEvent(
-                    g,
-                    x = pos[i],
-                    label = block_levels[i],
-                    labelLoc = "top",
-                    color = "black",
-                    strokePattern = "dashed"
-                )
-            },
-            .init = g
-        )
+  g <- if (use_clock) {
+    dygraphs::dygraph(xts::xts(mat, order.by = x), main = main, xlab = xlab)
+  } else {
+    dygraphs::dygraph(data.frame(x = x, mat, check.names = FALSE),
+                      main = main, xlab = xlab)
+  }
 
-        # Hover text: position, block, and provenance in the original data.
-        # rangePad keeps an event on the very first point off the axis edge.
-        tip_levels <- if (mode == "individuals") {
-            paste0("ID ", block_levels)
-        } else {
-            block_levels
-        }
-        g <- dygraphs::dyAxis(
-            g,
-            "x",
-            rangePad = 10,
-            valueFormatter = .block_tooltip_js(
-                d = d,
-                ord = ord,
-                blocks = blocks,
-                block_levels = block_levels,
-                tip_levels = tip_levels,
-                fs = fs
-            )
-        )
+  g <- g |>
+    dygraphs::dyOptions(colors = rep_len(.series_cols, length(sig)),
+                        useDataTimezone = use_clock) |>
+    dygraphs::dyRangeSelector()
+
+  if (!is.null(shade) && nrow(shade$runs)) {
+    col_of <- stats::setNames(shade$cols, shade$levels)
+    for (i in seq_len(nrow(shade$runs))) {
+      g <- dygraphs::dyShading(g, from = shade$runs$from[i], to = shade$runs$to[i],
+                               color = col_of[[shade$runs$value[i]]])
     }
+  }
 
-    g
+  # ---- dyEvent per block (behaviour or individual) ---------------------------
+  if (!is.null(blocks)) {
+    pos <- x[match(block_levels, blocks)]
+
+    g <- purrr::reduce(
+      seq_along(block_levels),
+      function(g, i) {
+        dygraphs::dyEvent(g, x = pos[i], label = block_levels[i],
+                          labelLoc = "top", color = "black",
+                          strokePattern = "dashed")
+      },
+      .init = g
+    )
+
+  }
+
+  # Colour key for the shading, as a line of HTML above the chart
+  if (!is.null(shade) && length(shade$levels)) {
+    swatches <- lapply(seq_along(shade$levels), function(i) {
+      htmltools::tags$span(shade$levels[i], style = paste0(
+        "background:", shade$cols[i], ";padding:1px 8px;margin:0 3px;border-radius:3px;",
+        "border:1px solid rgba(0,0,0,0.15)"))
+    })
+    key <- htmltools::div(style = "font:13px sans-serif;margin:2px 0 4px 60px",
+                          paste0("Shaded by ", shade_by, ":"), swatches,
+                          if (anyNA(d[[shade_by]])) htmltools::tags$span("(unshaded = NA)", style = "color:#666;margin-left:6px"))
+    g <- htmlwidgets::prependContent(g, key)
+  }
+
+  # Hover text: position, block, shade value, and provenance in the original
+  # data. rangePad keeps an event on the very first point off the axis edge.
+  if (!is.null(blocks) || !is.null(shade)) {
+    tip_levels <- if (is.null(blocks)) NULL else if (mode == "individuals") paste0("ID ", block_levels) else block_levels
+    g <- dygraphs::dyAxis(
+      g, "x", rangePad = 10,
+      valueFormatter = .block_tooltip_js(
+        d = d, ord = ord, blocks = blocks, block_levels = block_levels,
+        tip_levels = tip_levels, fs = fs,
+        shade = if (is.null(shade)) NULL else as.character(d[[shade_by]]),
+        shade_name = shade_by, clock = use_clock
+      )
+    )
+  }
+
+  g
 }
 
 # ---- helpers -----------------------------------------------------------------
 
 # JS x-axis valueFormatter for the legend. The per-row lookup tables are built
 # once (closure) and indexed by row, so hovering stays cheap on large plots.
-.block_tooltip_js <- function(d, ord, blocks, block_levels, tip_levels, fs) {
-    extra <- lapply(d[ord], function(v) {
-        if (inherits(v, "POSIXct")) {
-            format(v, "%Y-%m-%d %H:%M:%OS2")
-        } else if (inherits(v, "Date")) {
-            format(v)
-        } else {
-            v
-        }
-    })
-    meta <- list(
-        levels = tip_levels,
-        block = match(blocks, block_levels) - 1L,
-        extra = extra,
-        pre = jsonlite::unbox(if (is.null(fs)) "sample " else ""),
-        suf = jsonlite::unbox(if (is.null(fs)) "" else " s"),
-        dp = jsonlite::unbox(if (is.null(fs)) 0L else 2L)
-    )
-    meta_json <- jsonlite::toJSON(meta, digits = NA, na = "string")
+.block_tooltip_js <- function(d, ord, blocks, block_levels, tip_levels, fs,
+                              shade = NULL, shade_name = NULL, clock = FALSE) {
+  extra <- lapply(d[ord], function(v) {
+    if (inherits(v, "POSIXct")) format(v, "%Y-%m-%d %H:%M:%OS2")
+    else if (inherits(v, "Date")) format(v)
+    else as.character(v)
+  })
+  meta <- list(
+    extra  = extra,
+    clock  = jsonlite::unbox(clock),
+    pre    = jsonlite::unbox(if (is.null(fs)) "sample " else ""),
+    suf    = jsonlite::unbox(if (is.null(fs)) "" else " s"),
+    dp     = jsonlite::unbox(if (is.null(fs)) 0L else 2L)
+  )
+  if (!is.null(blocks)) {
+    meta$levels <- tip_levels
+    meta$block  <- match(blocks, block_levels) - 1L
+  }
+  if (!is.null(shade)) {
+    shade[is.na(shade)] <- "NA"
+    meta$shade <- shade
+    meta$shade_name <- jsonlite::unbox(shade_name)
+  }
+  meta_json <- jsonlite::toJSON(meta, digits = NA, na = "string")
 
-    htmlwidgets::JS(paste0(
-        "(function() {",
-        "  var m = ",
-        meta_json,
-        ";",
-        "  var keys = Object.keys(m.extra);",
-        "  return function(x, opts, seriesName, g, row, col) {",
-        "    var xs = m.dp === 0 ? String(Math.round(x)) : Number(x).toFixed(m.dp);",
-        "    var where = keys.map(function(k) { return k + ' ' + m.extra[k][row]; }).join(', ');",
-        "    return m.pre + xs + m.suf + ' \\u00b7 ' + m.levels[m.block[row]] +",
-        "           (where ? ' \\u00b7 ' + where : '');",
-        "  };",
-        "})()"
-    ))
+  htmlwidgets::JS(paste0(
+    "(function() {",
+    "  var m = ", meta_json, ";",
+    "  var keys = Object.keys(m.extra);",
+    "  return function(x, opts, seriesName, g, row, col) {",
+    "    var parts = [];",
+    "    if (!m.clock) parts.push(m.pre + (m.dp === 0 ? String(Math.round(x)) : Number(x).toFixed(m.dp)) + m.suf);",
+    "    if (m.block) parts.push(m.levels[m.block[row]]);",
+    "    if (m.shade) parts.push(m.shade_name + ' ' + m.shade[row]);",
+    "    var where = keys.map(function(k) { return k + ' ' + m.extra[k][row]; }).join(', ');",
+    "    if (where) parts.push(where);",
+    "    return parts.join(' \\u00b7 ');",
+    "  };",
+    "})()"
+  ))
+}
+
+# Values to shade, in display order: factor levels, else sorted unique values.
+.shade_levels <- function(v) {
+  if (is.factor(v)) return(levels(v))
+  u <- unique(v[!is.na(v)])
+  if (is.numeric(u)) as.character(sort(u)) else sort(as.character(u))
+}
+
+# Pale fills (behind the saturated series colours): ColorBrewer Set3-like
+# pastels, semi-transparent so the gridlines still show.
+.shade_cols <- function(n) {
+  base <- c("#8DD3C7", "#FFFFB3", "#BEBADA", "#FB8072", "#80B1D3", "#FDB462",
+            "#B3DE69", "#FCCDE5", "#D9D9D9", "#BC80BD", "#CCEBC5", "#FFED6F")
+  cols <- if (n <= length(base)) base[seq_len(n)] else grDevices::hcl.colors(n, "Set 3")
+  rgb <- grDevices::col2rgb(cols)
+  sprintf("rgba(%d,%d,%d,0.45)", rgb[1, ], rgb[2, ], rgb[3, ])
 }
 
 .pick_one_id <- function(df, id, id_col) {
-    ids <- unique(as.character(df[[id_col]]))
-    shown <- paste0(
-        paste(utils::head(ids, 10), collapse = ", "),
-        if (length(ids) > 10) ", ..." else ""
-    )
-    if (is.null(id)) {
-        if (length(ids) == 1) {
-            return(ids)
-        }
-        rlang::abort(c("Please supply `id`.", i = paste0("Available: ", shown)))
-    }
-    id <- as.character(id)
-    if (length(id) != 1 || !id %in% ids) {
-        rlang::abort(c(
-            "`id` must be a single id present in the data.",
-            i = paste0("Available: ", shown)
-        ))
-    }
-    id
+  ids <- unique(as.character(df[[id_col]]))
+  shown <- paste0(paste(utils::head(ids, 10), collapse = ", "),
+                  if (length(ids) > 10) ", ..." else "")
+  if (is.null(id)) {
+    if (length(ids) == 1) return(ids)
+    rlang::abort(c("Please supply `id`.", i = paste0("Available: ", shown)))
+  }
+  id <- as.character(id)
+  if (length(id) != 1 || !id %in% ids) {
+    rlang::abort(c("`id` must be a single id present in the data.",
+                   i = paste0("Available: ", shown)))
+  }
+  id
 }
 
 `%||%` <- function(a, b) if (is.null(a)) b else a
@@ -2777,6 +2871,21 @@ roll_static <- function(v, winlen) .roll_mean(v, winlen)
 # is always the untouched, full `data` you passed in regardless of which
 # columns were modelled -- so plot()'s `colour_by` can reference ANY original
 # column, feature or not, even one that wasn't part of this particular run.
+#
+# Hyperparameters: `params` takes each method's key settings (UMAP n_neighbors,
+# min_dist, metric, n_epochs; tSNE perplexity, theta, ...; MDS distance metric
+# and iterations; PCA centring and which components to plot). The table in
+# .dr_param_spec() defines names, defaults, ranges and help text, and drives
+# the explore_features() controls too; projection_params() prints it. Values
+# are checked, data-dependent limits capped with a message (e.g. tSNE
+# perplexity < (n - 1) / 3), and the values used are stored in $Params and
+# shown in the plot subtitle. Anything else the underlying function accepts
+# still goes through `...`.
+#
+# Change from earlier versions: PCA now centres features by default
+# (params = list(center = FALSE) restores the old behaviour). Uncentred PCA
+# makes PC1 track each bout's overall mean level instead of its main
+# direction of variation, unless the normalisation already centres (zScore).
 
 # Split calc_features() output into feature columns (matched by the
 # <feature_set>__<stream>__<feature> naming, i.e. exactly two "__" delimiters)
@@ -2812,6 +2921,159 @@ roll_static <- function(v, winlen) .roll_mean(v, winlen)
     parts$info[c("column", "feature_set")]
 }
 
+# ---- per-method hyperparameters ------------------------------------------------
+# One table drives both project_features(params = ...) and the explore_features()
+# controls, so defaults, ranges and help text cannot drift apart. Defaults are
+# each package's own defaults, except PCA's `center` (see below).
+#   type   "int", "num", "choice" or "lgl"
+#   widget "slider" or "numeric" (int/num only) -- how explore_features() shows it
+#   min/max: allowed range (sliders use it as the track; values outside are refused)
+.dr_param_spec <- function() {
+    p <- function(name, type, default, label, help, min = NA, max = NA, step = NA,
+                  choices = NULL, widget = "numeric") {
+        list(name = name, type = type, default = default, label = label, help = help,
+             min = min, max = max, step = step, choices = choices, widget = widget)
+    }
+    dist_choices <- c("euclidean", "manhattan", "maximum", "canberra")
+    dist_help <- "Distance between bouts (stats::dist). Euclidean matches PCA; manhattan is less dominated by a few large feature differences."
+    list(
+        PCA = list(
+            p("center", "lgl", TRUE, "Centre features",
+              "Subtract each feature's mean first. PCA assumes centred data; without it PC1 mostly captures the overall mean level (matters for every normalisation except zScore, which is already centred)."),
+            p("pc_x", "int", 1L, "Component on x", "Principal component plotted on the x axis.", 1, 20, 1),
+            p("pc_y", "int", 2L, "Component on y", "Principal component plotted on the y axis.", 1, 20, 1)
+        ),
+        tSNE = list(
+            p("perplexity", "num", 30, "Perplexity",
+              "Roughly the number of neighbours each bout 'pays attention to'. Low (5-15): fine local clusters, may fragment behaviours; high (50+): smoother, more global layout. Must be < (n bouts - 1) / 3; capped automatically.",
+              2, 100, 1, widget = "slider"),
+            p("theta", "num", 0.5, "Theta (speed/accuracy)",
+              "Barnes-Hut approximation. 0 = exact (slow for > ~2,000 bouts); 0.5 = default; higher = faster, coarser.",
+              0, 1, 0.05, widget = "slider"),
+            p("max_iter", "int", 1000L, "Iterations", "Optimisation iterations. Increase if the layout still looks like a ball or is changing between seeds.", 250, 10000, 250),
+            p("exaggeration_factor", "num", 12, "Early exaggeration",
+              "How strongly clusters are pulled apart in the first 250 iterations. Higher = more white space between clusters.", 1, 50, 1),
+            p("pca", "lgl", TRUE, "Initial PCA", "Reduce to `initial_dims` principal components before t-SNE (faster, denoises)."),
+            p("initial_dims", "int", 50L, "Initial PCA dimensions", "Number of PCs kept by the initial PCA (capped at the number of features).", 2, 500, 1)
+        ),
+        UMAP = list(
+            p("n_neighbors", "int", 15L, "Number of neighbours",
+              "THE key UMAP setting. Small (5-10): emphasises local structure, many small clusters; large (50-200): emphasises global structure, fewer, broader groups. Capped at n bouts - 1.",
+              2, 200, 1, widget = "slider"),
+            p("min_dist", "num", 0.1, "Minimum distance",
+              "How tightly points may pack in the plot. Small (0-0.1): tight, well-separated clumps (good for seeing clusters); large (0.5+): even spread (good for seeing continua/gradients). Cosmetic for the layout, not the neighbour graph.",
+              0, 0.99, 0.01, widget = "slider"),
+            p("metric", "choice", "euclidean", "Distance metric",
+              "How similarity between bouts is measured. 'cosine'/'pearson' compare the shape of the feature profile and ignore overall magnitude.",
+              choices = c("euclidean", "manhattan", "cosine", "pearson")),
+            p("n_epochs", "int", 200L, "Epochs", "Optimisation iterations. Increase (e.g. 500) for large datasets or if layouts differ a lot between seeds.", 50, 2000, 50)
+        ),
+        ClassicalMDS = list(
+            p("dist_method", "choice", "euclidean", "Distance metric", dist_help, choices = dist_choices)
+        ),
+        KruskalMDS = list(
+            p("dist_method", "choice", "euclidean", "Distance metric", dist_help, choices = dist_choices),
+            p("maxit", "int", 50L, "Max iterations", "Iterations of the stress minimisation (MASS::isoMDS).", 10, 1000, 10)
+        ),
+        SammonMDS = list(
+            p("dist_method", "choice", "euclidean", "Distance metric", dist_help, choices = dist_choices),
+            p("niter", "int", 100L, "Max iterations", "Iterations of Sammon's stress minimisation (MASS::sammon).", 10, 1000, 10),
+            p("magic", "num", 0.2, "Step size ('magic')", "Initial step size; lower it if the stress diverges.", 0.01, 1, 0.01)
+        )
+    )
+}
+
+#' Hyperparameters available for each projection method
+#'
+#' @param method NULL (all) or one of the `low_dim_method` names.
+#' @return A tibble: method, param, default, range/choices and what it does.
+#' @examples
+#' projection_params("UMAP")
+projection_params <- function(method = NULL) {
+    spec <- .dr_param_spec()
+    if (!is.null(method)) {
+        bad <- setdiff(method, names(spec))
+        if (length(bad)) rlang::abort(paste0("Unknown method(s): ", paste(bad, collapse = ", "),
+                                             ". Choose from: ", paste(names(spec), collapse = ", ")))
+        spec <- spec[method]
+    }
+    rows <- lapply(names(spec), function(m) lapply(spec[[m]], function(s) tibble::tibble(
+        method = m, param = s$name, default = format(s$default),
+        allowed = if (s$type == "choice") paste(s$choices, collapse = " | ")
+                  else if (s$type == "lgl") "TRUE | FALSE"
+                  else paste0(s$min, " to ", s$max),
+        description = s$help
+    )))
+    dplyr::bind_rows(unlist(rows, recursive = FALSE))
+}
+
+# Merge user `params` over the defaults for `method`, check names, types and
+# ranges, and cap data-dependent limits (with a message). Returns a named list.
+.resolve_dr_params <- function(method, params, n, d, say) {
+    spec <- .dr_param_spec()
+    sp <- spec[[method]]
+    names(sp) <- vapply(sp, `[[`, character(1), "name")
+    params <- params %||% list()
+    if (!is.list(params) || (length(params) && (is.null(names(params)) || any(names(params) == "")))) {
+        rlang::abort("`params` must be a named list, e.g. params = list(n_neighbors = 30, min_dist = 0.05).")
+    }
+    unknown <- setdiff(names(params), names(sp))
+    if (length(unknown)) {
+        elsewhere <- vapply(unknown, function(u) {
+            m <- names(spec)[vapply(spec, function(x) u %in% vapply(x, `[[`, character(1), "name"), logical(1))]
+            if (length(m)) paste0(u, " (belongs to ", paste(m, collapse = "/"), ")") else u
+        }, character(1))
+        rlang::abort(c(
+            paste0("`params` not used by ", method, ": ", paste(elsewhere, collapse = ", ")),
+            i = paste0(method, " takes: ", if (length(sp)) paste(names(sp), collapse = ", ") else "nothing"),
+            i = "See projection_params(). Other arguments of the underlying function can still go in `...`."
+        ))
+    }
+    out <- lapply(sp, `[[`, "default")
+    for (nm in names(params)) {
+        s <- sp[[nm]]; v <- params[[nm]]
+        if (length(v) != 1 || is.na(v)) rlang::abort(paste0("`params$", nm, "` must be a single value."))
+        if (s$type %in% c("int", "num")) {
+            if (!is.numeric(v)) rlang::abort(paste0("`params$", nm, "` must be a number."))
+            if (v < s$min || v > s$max) {
+                rlang::abort(paste0("`params$", nm, "` = ", v, " is outside ", s$min, " to ", s$max, "."))
+            }
+            if (s$type == "int") v <- as.integer(round(v))
+        } else if (s$type == "choice") {
+            if (!v %in% s$choices) rlang::abort(paste0("`params$", nm, "` must be one of: ", paste(s$choices, collapse = ", ")))
+        } else if (!is.logical(v)) {
+            rlang::abort(paste0("`params$", nm, "` must be TRUE or FALSE."))
+        }
+        out[[nm]] <- v
+    }
+    cap <- function(nm, limit, why) {
+        if (!is.null(out[[nm]]) && out[[nm]] > limit) {
+            # only tell the user when they chose the value themselves
+            if (nm %in% names(params)) say(nm, " = ", out[[nm]], " reduced to ", limit, " (", why, ").")
+            out[[nm]] <<- if (sp[[nm]]$type == "int") as.integer(limit) else limit
+        }
+    }
+    if (method == "tSNE") {
+        cap("perplexity", floor((n - 1) / 3 - 1e-9), paste0("t-SNE needs perplexity < (n bouts - 1) / 3 with ", n, " bouts"))
+        cap("initial_dims", d, paste0("only ", d, " features"))
+    }
+    if (method == "UMAP") cap("n_neighbors", n - 1, paste0("only ", n, " bouts"))
+    if (method == "PCA") {
+        cap("pc_x", min(n, d), "number of components available")
+        cap("pc_y", min(n, d), "number of components available")
+        if (out$pc_x == out$pc_y) rlang::abort("`params$pc_x` and `params$pc_y` must differ.")
+    }
+    out
+}
+
+# "n_neighbors = 15, min_dist = 0.1" for subtitles and summaries.
+.format_dr_params <- function(p) {
+    if (!length(p)) return("")
+    paste(paste0(names(p), " = ", vapply(p, function(v) format(v), character(1))), collapse = ", ")
+}
+
+`%||%` <- function(a, b) if (is.null(a)) b else a
+
 #' Reduce a calc_features() feature tibble to two dimensions
 #'
 #' @param data           Output of calc_features(): one row per bout/sample,
@@ -2829,6 +3091,10 @@ roll_static <- function(v, winlen) .roll_mean(v, winlen)
 #' @param unit_int       Also rescale into the unit interval [0, 1] afterwards.
 #' @param low_dim_method One of "PCA", "tSNE", "ClassicalMDS", "KruskalMDS",
 #'                       "SammonMDS", "UMAP".
+#' @param params         Named list of hyperparameters for `low_dim_method`,
+#'                       e.g. list(n_neighbors = 30, min_dist = 0.05) for UMAP
+#'                       or list(perplexity = 50) for tSNE. Unset ones keep
+#'                       their defaults. projection_params() lists them all.
 #' @param na_removal     "feature" (default): drop any feature column with an
 #'                       NA, keeping every bout. "sample": keep every feature
 #'                       column, drop any bout with an NA.
@@ -2848,11 +3114,16 @@ roll_static <- function(v, winlen) .roll_mean(v, winlen)
 #'   ModelFit       the raw fit object (prcomp / Rtsne / cmdscale / isoMDS /
 #'                  sammon / umap)
 #'   LowDimMethod   the `low_dim_method` used
+#'   Params         the hyperparameters actually used (after defaults/capping)
+#'   Seed           the seed used
 #' @examples
 #' calc_features(vultures_tsbl, c(acc_x, acc_y, acc_z), feature_set = "catch22") |>
 #'   project_features(norm_method = "RobustSigmoid", unit_int = TRUE,
 #'                    low_dim_method = "PCA") |>
 #'   plot()
+#' # UMAP emphasising global structure, with tighter clumps
+#' project_features(feats, norm_method = "RobustSigmoid", low_dim_method = "UMAP",
+#'                  params = list(n_neighbors = 50, min_dist = 0.02))
 project_features <- function(
     data,
     feature_set = NULL,
@@ -2867,6 +3138,7 @@ project_features <- function(
         "SammonMDS",
         "UMAP"
     ),
+    params = list(),
     na_removal = c("feature", "sample"),
     seed = 123,
     verbose = TRUE,
@@ -2972,21 +3244,36 @@ project_features <- function(
         rlang::abort("Fewer than 3 bouts survive NA removal.")
     }
 
+    # ---- hyperparameters ------------------------------------------------------------
+    hp <- .resolve_dr_params(low_dim_method, params, n = nrow(wide), d = ncol(wide), say = say)
+    dots <- names(list(...))
+    clash <- intersect(dots, c(names(hp), "dist_method"))
+    if (length(clash)) {
+        rlang::abort(paste0("Give ", paste(clash, collapse = ", "), " in `params`, not in `...`."))
+    }
+
     # ---- dimension reduction -------------------------------------------------------
     set.seed(seed)
     ids <- rownames(wide)
+    dist_wide <- function() stats::dist(wide, method = hp$dist_method)
 
     if (low_dim_method == "PCA") {
-        fit <- stats::prcomp(wide, center = FALSE, scale. = FALSE, ...)
+        fit <- stats::prcomp(wide, center = hp$center, scale. = FALSE, ...)
         projected <- tibble::tibble(
             id = ids,
-            .fitted1 = fit$x[, 1],
-            .fitted2 = fit$x[, 2]
+            .fitted1 = fit$x[, hp$pc_x],
+            .fitted2 = fit$x[, hp$pc_y]
         )
     } else if (low_dim_method == "tSNE") {
         fit <- Rtsne::Rtsne(
             as.matrix(wide),
             dims = 2,
+            perplexity = hp$perplexity,
+            theta = hp$theta,
+            max_iter = hp$max_iter,
+            exaggeration_factor = hp$exaggeration_factor,
+            pca = hp$pca,
+            initial_dims = hp$initial_dims,
             check_duplicates = FALSE,
             ...
         )
@@ -2996,28 +3283,37 @@ project_features <- function(
             .fitted2 = fit$Y[, 2]
         )
     } else if (low_dim_method == "ClassicalMDS") {
-        fit <- stats::cmdscale(stats::dist(wide), k = 2, ...)
+        fit <- stats::cmdscale(dist_wide(), k = 2, ...)
         projected <- tibble::tibble(
             id = ids,
             .fitted1 = fit[, 1],
             .fitted2 = fit[, 2]
         )
     } else if (low_dim_method == "KruskalMDS") {
-        fit <- MASS::isoMDS(stats::dist(wide), k = 2, ...)
+        fit <- MASS::isoMDS(dist_wide(), k = 2, maxit = hp$maxit, trace = FALSE, ...)
         projected <- tibble::tibble(
             id = ids,
             .fitted1 = fit$points[, 1],
             .fitted2 = fit$points[, 2]
         )
     } else if (low_dim_method == "SammonMDS") {
-        fit <- MASS::sammon(stats::dist(wide), k = 2, ...)
+        fit <- MASS::sammon(dist_wide(), k = 2, niter = hp$niter, magic = hp$magic, trace = FALSE, ...)
         projected <- tibble::tibble(
             id = ids,
             .fitted1 = fit$points[, 1],
             .fitted2 = fit$points[, 2]
         )
     } else {
-        fit <- umap::umap(as.matrix(wide), n_components = 2, ...)
+        fit <- umap::umap(
+            as.matrix(wide),
+            n_components = 2,
+            n_neighbors = hp$n_neighbors,
+            min_dist = hp$min_dist,
+            metric = hp$metric,
+            n_epochs = hp$n_epochs,
+            random_state = seed,
+            ...
+        )
         projected <- tibble::tibble(
             id = ids,
             .fitted1 = fit$layout[, 1],
@@ -3032,7 +3328,9 @@ project_features <- function(
             ModelData = wide,
             ProjectedData = projected,
             ModelFit = fit,
-            LowDimMethod = low_dim_method
+            LowDimMethod = low_dim_method,
+            Params = hp,
+            Seed = seed
         ),
         class = "calc_projection"
     )
@@ -3100,8 +3398,9 @@ plot.calc_projection <- function(
 
     if (x$LowDimMethod == "PCA") {
         pct <- round(100 * x$ModelFit$sdev^2 / sum(x$ModelFit$sdev^2))
-        xlab <- paste0("PC1 (", pct[1], "%)")
-        ylab <- paste0("PC2 (", pct[2], "%)")
+        pcs <- c(x$Params$pc_x %||% 1L, x$Params$pc_y %||% 2L)
+        xlab <- paste0("PC", pcs[1], " (", pct[pcs[1]], "%)")
+        ylab <- paste0("PC", pcs[2], " (", pct[pcs[2]], "%)")
     } else {
         xlab <- "Dimension 1"
         ylab <- "Dimension 2"
@@ -3158,7 +3457,10 @@ plot.calc_projection <- function(
     p +
         ggplot2::labs(
             title = "Low-dimensional projection of bouts",
-            subtitle = paste0("Dimension reduction: ", x$LowDimMethod),
+            subtitle = paste0(
+                "Dimension reduction: ", x$LowDimMethod,
+                if (length(x$Params)) paste0(" (", .format_dr_params(x$Params), ")") else ""
+            ),
             x = xlab,
             y = ylab
         ) +
@@ -3197,10 +3499,14 @@ plot.calc_projection <- function(
 #   as the untouched original tibble for exactly this: seeing how a feature
 #   maps onto a projection built from a DIFFERENT set of features.
 #
-# Feature/hyperparameter scope for v1: per-method hyperparameters (UMAP's
-# n_neighbors, tSNE's perplexity, ...) are deliberately not exposed yet --
-# each method's defaults are used via project_features()'s `...`. Add a
-# conditionalPanel per method once the feature-selection workflow is settled.
+# Hyperparameters: under "Method", a panel of controls for the chosen method
+# only (sliders for the settings that matter most, number boxes for
+# iterations, drop-downs for metrics), built from the same table as
+# project_features(params = ...) (.dr_param_spec()), so ranges and defaults
+# always match. Hover the (?) after a label for what it does. A seed box sits
+# alongside: tSNE and UMAP layouts change with the seed, so try 2-3 seeds
+# before trusting a structure. "Reset" restores the method's defaults. Like
+# everything above the button, changes take effect on the next Project click.
 
 #' Launch the feature projection explorer
 #'
@@ -3246,6 +3552,37 @@ explore_features <- function(data) {
     )
     colour_choices <- list(Context = meta_cols, Features = sort(parts$feature))
     default_colour <- if ("label" %in% meta_cols) "label" else meta_cols[1]
+
+    # one conditionalPanel of hyperparameter controls per method
+    hp_spec <- .dr_param_spec()
+    hp_id <- function(m, nm) paste0("hp_", m, "_", nm)
+    hp_label <- function(s) {
+        shiny::tags$span(s$label, " ", shiny::tags$span("(?)", title = s$help,
+                         style = "cursor:help;color:#6c757d;font-size:0.85em"))
+    }
+    hp_input <- function(m, s) {
+        id <- hp_id(m, s$name)
+        switch(
+            s$type,
+            lgl = shiny::checkboxInput(id, hp_label(s), value = s$default),
+            choice = shiny::selectInput(id, hp_label(s), choices = s$choices, selected = s$default),
+            if (s$widget == "slider") {
+                shiny::sliderInput(id, hp_label(s), min = s$min, max = s$max, value = s$default, step = s$step)
+            } else {
+                shiny::numericInput(id, hp_label(s), value = s$default, min = s$min, max = s$max, step = s$step)
+            }
+        )
+    }
+    hp_panels <- lapply(names(hp_spec), function(m) {
+        shiny::conditionalPanel(
+            sprintf("input.low_dim_method == '%s'", m),
+            shiny::tags$div(
+                style = "border-left:3px solid #dee2e6;padding-left:8px;margin-bottom:8px",
+                shiny::tags$small(shiny::strong(paste0(m, " settings"))),
+                lapply(hp_spec[[m]], function(s) hp_input(m, s))
+            )
+        )
+    })
 
     ui <- bslib::page_sidebar(
         title = "Feature projection explorer",
@@ -3311,6 +3648,9 @@ explore_features <- function(data) {
                     "UMAP"
                 )
             ),
+            hp_panels,
+            shiny::numericInput("seed", "Seed (tSNE / UMAP)", value = 123, min = 1, step = 1),
+            shiny::actionButton("hp_reset", "Reset method settings", class = "btn-sm btn-outline-secondary"),
             shiny::hr(),
             shiny::actionButton("go", "Project", class = "btn-primary"),
             shiny::hr(),
@@ -3341,6 +3681,26 @@ explore_features <- function(data) {
             }
         })
 
+        shiny::observeEvent(input$hp_reset, {
+            m <- input$low_dim_method
+            for (s in hp_spec[[m]]) {
+                id <- hp_id(m, s$name)
+                switch(
+                    s$type,
+                    lgl = shiny::updateCheckboxInput(session, id, value = s$default),
+                    choice = shiny::updateSelectInput(session, id, selected = s$default),
+                    if (s$widget == "slider") shiny::updateSliderInput(session, id, value = s$default)
+                    else shiny::updateNumericInput(session, id, value = s$default)
+                )
+            }
+        })
+
+        current_params <- function(m) {
+            out <- lapply(hp_spec[[m]], function(s) input[[hp_id(m, s$name)]])
+            names(out) <- vapply(hp_spec[[m]], `[[`, character(1), "name")
+            out[!vapply(out, function(v) is.null(v) || (length(v) == 1 && is.na(v)), logical(1))]
+        }
+
         projection <- shiny::eventReactive(input$go, {
             cols <- chosen_cols()
             shiny::validate(shiny::need(
@@ -3357,7 +3717,9 @@ explore_features <- function(data) {
                         norm_method = input$norm_method,
                         unit_int = input$unit_int,
                         low_dim_method = input$low_dim_method,
+                        params = current_params(input$low_dim_method),
                         na_removal = input$na_removal,
+                        seed = if (is.na(input$seed)) 123 else input$seed,
                         verbose = TRUE
                     ),
                     message = function(m) {
@@ -3399,7 +3761,12 @@ explore_features <- function(data) {
                     p$LowDimMethod,
                     ", ",
                     input$norm_method,
-                    if (isTRUE(input$unit_int)) " (rescaled to [0, 1])" else ""
+                    if (isTRUE(input$unit_int)) " (rescaled to [0, 1])" else "",
+                    if (length(p$Params)) shiny::tags$br(),
+                    if (length(p$Params)) shiny::tags$small(paste0(
+                        .format_dr_params(p$Params),
+                        if (p$LowDimMethod %in% c("tSNE", "UMAP")) paste0("; seed = ", p$Seed) else ""
+                    ))
                 ),
                 if (length(projection()$messages)) {
                     shiny::tags$ul(lapply(
@@ -4018,9 +4385,11 @@ winlen_sensitivity <- function(
 #   $sparse     sparse k-means: L1 bound and number of features kept per K.
 #   $clusters   label x cluster counts per K (labelled data only).
 #   $cluster_agreement  ARI between clusters and labels per K.
-#   $assignments  one row per bout (.row = row of `data`, id, label): the
-#               k-means cluster at every K (columns k2, k3, ...), e.g. to check
-#               whether clusters follow individuals rather than behaviours.
+#   $assignments  one row per bout: .row (row of `data`, after any max_bouts
+#               sampling), every non-feature column of `data` (id, bout, label,
+#               attachment ...), and the k-means cluster at every K (columns
+#               k2, k3, ...). add_clusters() joins a K back onto the
+#               per-sample tsibble for plot_signal().
 #   $settings   the arguments used (sparse_tuning: the permutation table).
 #   plot(x, type = "stability" | "pairs" | "redundancy" | "clusters")
 #
@@ -4071,521 +4440,280 @@ winlen_sensitivity <- function(
 #' scr <- screen_features(vulture_features)
 #' scr$summary |> dplyr::arrange(laplacian)
 #' plot(scr, "stability")
-screen_features <- function(
-    data,
-    feature_set = NULL,
-    cols = NULL,
-    label_col = "label",
-    id_col = "id",
-    k = NULL,
-    cor_threshold = 0.9,
-    rep_prefer = c(
-        "stat",
-        "pair",
-        "orient",
-        "dba",
-        "seq",
-        "freq",
-        "custom",
-        "catch22"
-    ),
-    norm_method = c("RobustSigmoid", "zScore", "Sigmoid", "MinMax", "MaxAbs"),
-    n_folds = 5,
-    min_bouts_id = 30,
-    min_n = 10,
-    jitter_ties = TRUE,
-    min_distinct = 10,
-    log_skewed = FALSE,
-    laplacian_k = 10,
-    sparse_wbound = NULL,
-    sparse_rule = c("one_se", "max"),
-    sparse_nperms = 10,
-    feature_stability = TRUE,
-    stable_tol = 0.05,
-    max_bouts = NULL,
-    seed = 123,
-    verbose = TRUE
-) {
-    say <- function(...) if (verbose) rlang::inform(paste0(...))
-    t0 <- Sys.time()
-    norm_method <- match.arg(norm_method)
-    sparse_rule <- match.arg(sparse_rule)
+screen_features <- function(data,
+                            feature_set       = NULL,
+                            cols              = NULL,
+                            label_col         = "label",
+                            id_col            = "id",
+                            k                 = NULL,
+                            cor_threshold     = 0.9,
+                            rep_prefer        = c("stat", "pair", "orient", "dba", "seq", "freq", "custom", "catch22"),
+                            norm_method       = c("RobustSigmoid", "zScore", "Sigmoid", "MinMax", "MaxAbs"),
+                            n_folds           = 5,
+                            min_bouts_id      = 30,
+                            min_n             = 10,
+                            jitter_ties       = TRUE,
+                            min_distinct      = 10,
+                            log_skewed        = FALSE,
+                            laplacian_k       = 10,
+                            sparse_wbound     = NULL,
+                            sparse_rule       = c("one_se", "max"),
+                            sparse_nperms     = 10,
+                            feature_stability = TRUE,
+                            stable_tol        = 0.05,
+                            max_bouts         = NULL,
+                            seed              = 123,
+                            verbose           = TRUE) {
 
-    # ---- checks and feature columns ----------------------------------------------
-    if (!is.data.frame(data)) {
-        rlang::abort("`data` must be the tibble returned by calc_features().")
-    }
-    if (!id_col %in% names(data)) {
-        rlang::abort(paste0(
-            "No `",
-            id_col,
-            "` column (individuals); set `id_col`."
-        ))
-    }
-    if (
-        !is.numeric(cor_threshold) ||
-            length(cor_threshold) != 1 ||
-            cor_threshold <= 0 ||
-            cor_threshold >= 1
-    ) {
-        rlang::abort("`cor_threshold` must be a single number between 0 and 1.")
-    }
-    feat <- .screen_cols(data, feature_set, cols)
-    if (length(feat) < 2) {
-        rlang::abort("Need at least 2 feature columns to screen.")
-    }
+  say <- function(...) if (verbose) rlang::inform(paste0(...))
+  t0  <- Sys.time()
+  norm_method <- match.arg(norm_method)
+  sparse_rule <- match.arg(sparse_rule)
 
-    set.seed(seed)
-    df <- tibble::as_tibble(data)
-    if (!is.null(max_bouts) && nrow(df) > max_bouts) {
-        df <- .sample_by_id(df, id_col, max_bouts)
-        say(
-            "Using ",
-            format(nrow(df), big.mark = ","),
-            " bouts sampled evenly across individuals (max_bouts)."
-        )
-    }
-    n <- nrow(df)
-    ids <- as.character(df[[id_col]])
+  # ---- checks and feature columns ----------------------------------------------
+  if (!is.data.frame(data)) rlang::abort("`data` must be the tibble returned by calc_features().")
+  if (!id_col %in% names(data)) {
+    rlang::abort(paste0("No `", id_col, "` column (individuals); set `id_col`."))
+  }
+  if (!is.numeric(cor_threshold) || length(cor_threshold) != 1 || cor_threshold <= 0 || cor_threshold >= 1) {
+    rlang::abort("`cor_threshold` must be a single number between 0 and 1.")
+  }
+  feat <- .screen_cols(data, feature_set, cols)
+  if (length(feat) < 2) rlang::abort("Need at least 2 feature columns to screen.")
 
-    X <- as.matrix(df[feat])
-    storage.mode(X) <- "double"
-    X[!is.finite(X)] <- NA
-    n_ok <- colSums(!is.na(X))
-    sds <- apply(X, 2, stats::sd, na.rm = TRUE)
-    unusable <- feat[n_ok < 10 | is.na(sds) | sds == 0]
-    if (length(unusable)) {
-        say(
-            length(unusable),
-            " feature(s) constant or (almost) all NA, not scored: ",
-            paste(utils::head(unusable, 5), collapse = ", "),
-            if (length(unusable) > 5) ", ..." else ""
-        )
-    }
-    use <- setdiff(feat, unusable)
-    if (length(use) < 2) {
-        rlang::abort("Fewer than 2 usable (non-constant) features.")
-    }
-    X <- X[, use, drop = FALSE]
+  set.seed(seed)
+  df <- tibble::as_tibble(data)
+  if (!is.null(max_bouts) && nrow(df) > max_bouts) {
+    df <- .sample_by_id(df, id_col, max_bouts)
+    say("Using ", format(nrow(df), big.mark = ","), " bouts sampled evenly across individuals (max_bouts).")
+  }
+  n   <- nrow(df)
+  ids <- as.character(df[[id_col]])
 
-    # normalised matrix for clustering / graph criteria
-    Xn <- apply(X, 2, function(v) {
-        z <- normaliseR::normalise(as.numeric(v), norm_method = norm_method)
-        z[!is.finite(z)] <- NA
-        z[is.na(z)] <- stats::median(z, na.rm = TRUE)
-        z
-    })
-    Xn[!is.finite(Xn)] <- 0
+  X <- as.matrix(df[feat]); storage.mode(X) <- "double"
+  X[!is.finite(X)] <- NA
+  n_ok  <- colSums(!is.na(X))
+  sds   <- apply(X, 2, stats::sd, na.rm = TRUE)
+  unusable <- feat[n_ok < 10 | is.na(sds) | sds == 0]
+  if (length(unusable)) {
+    say(length(unusable), " feature(s) constant or (almost) all NA, not scored: ",
+        paste(utils::head(unusable, 5), collapse = ", "), if (length(unusable) > 5) ", ..." else "")
+  }
+  use <- setdiff(feat, unusable)
+  if (length(use) < 2) rlang::abort("Fewer than 2 usable (non-constant) features.")
+  X <- X[, use, drop = FALSE]
 
-    # ---- K range --------------------------------------------------------------------
-    if (is.null(k)) {
-        k_max <- min(12, floor(n / 50))
-        if (k_max < 2) {
-            rlang::abort(
-                "Too few bouts for the default K range (needs >= 100); give `k` explicitly."
-            )
-        }
-        k <- 2:k_max
-    }
-    k <- sort(unique(as.integer(k)))
-    if (any(is.na(k)) || any(k < 2) || any(k >= n)) {
-        rlang::abort(
-            "`k` must be whole numbers >= 2 and below the number of bouts."
-        )
-    }
-    say(
-        "Screening ",
-        length(use),
-        " features on ",
-        format(n, big.mark = ","),
-        " bouts from ",
-        length(unique(ids)),
-        " individuals; K = ",
-        if (length(k) > 1) paste0(min(k), "-", max(k)) else k,
-        "."
-    )
+  # normalised matrix for clustering / graph criteria
+  Xn <- apply(X, 2, function(v) {
+    z <- normaliseR::normalise(as.numeric(v), norm_method = norm_method)
+    z[!is.finite(z)] <- NA
+    z[is.na(z)] <- stats::median(z, na.rm = TRUE)
+    z
+  })
+  Xn[!is.finite(Xn)] <- 0
 
-    scores <- list()
-    add <- function(criterion, values, kk = NA_integer_) {
-        scores[[length(scores) + 1]] <<- tibble::tibble(
-            feature = names(values),
-            criterion = criterion,
-            k = as.integer(kk),
-            value = unname(as.numeric(values))
-        )
-    }
+  # ---- K range --------------------------------------------------------------------
+  if (is.null(k)) {
+    k_max <- min(12, floor(n / 50))
+    if (k_max < 2) rlang::abort("Too few bouts for the default K range (needs >= 100); give `k` explicitly.")
+    k <- 2:k_max
+  }
+  k <- sort(unique(as.integer(k)))
+  if (any(is.na(k)) || any(k < 2) || any(k >= n)) rlang::abort("`k` must be whole numbers >= 2 and below the number of bouts.")
+  say("Screening ", length(use), " features on ", format(n, big.mark = ","), " bouts from ",
+      length(unique(ids)), " individuals; K = ", if (length(k) > 1) paste0(min(k), "-", max(k)) else k, ".")
 
-    # ---- 1. redundancy ----------------------------------------------------------------
-    say("Redundancy groups (|Spearman rho| >= ", cor_threshold, ") ...")
-    red <- .redundancy_groups(X, cor_threshold, prefer = rep_prefer)
-    reps <- red$feature[red$is_representative]
-    say("  ", length(use), " features -> ", length(reps), " groups.")
+  scores <- list()
+  add <- function(criterion, values, kk = NA_integer_) {
+    scores[[length(scores) + 1]] <<- tibble::tibble(feature = names(values), criterion = criterion,
+                                                     k = as.integer(kk), value = unname(as.numeric(values)))
+  }
 
-    # ---- 2. multimodality -------------------------------------------------------------
-    say("Multimodality (dip test, mixture models, within individuals) ...")
-    n_dist <- vapply(
-        use,
-        function(f) length(unique(stats::na.omit(X[, f]))),
-        numeric(1)
-    )
-    add("n_distinct", n_dist)
-    # values as the modality tests see them (log / dithered), bout order kept
-    M <- X
-    logged <- stats::setNames(rep(NA, length(use)), use)
-    for (f in use) {
-        ok <- !is.na(X[, f])
-        v <- .modality_values(X[ok, f], log_skewed, jitter_ties, min_distinct)
-        if (is.null(v)) {
-            M[, f] <- NA
-            next
-        }
-        M[ok, f] <- v
-        logged[f] <- attr(v, "logged")
+  # ---- 1. redundancy ----------------------------------------------------------------
+  say("Redundancy groups (|Spearman rho| >= ", cor_threshold, ") ...")
+  red <- .redundancy_groups(X, cor_threshold, prefer = rep_prefer)
+  reps <- red$feature[red$is_representative]
+  say("  ", length(use), " features -> ", length(reps), " groups.")
+
+  # ---- 2. multimodality -------------------------------------------------------------
+  say("Multimodality (dip test, mixture models, within individuals) ...")
+  n_dist <- vapply(use, function(f) length(unique(stats::na.omit(X[, f]))), numeric(1))
+  add("n_distinct", n_dist)
+  # values as the modality tests see them (log / dithered), bout order kept
+  M <- X
+  logged <- stats::setNames(rep(NA, length(use)), use)
+  for (f in use) {
+    ok <- !is.na(X[, f])
+    v  <- .modality_values(X[ok, f], log_skewed, jitter_ties, min_distinct)
+    if (is.null(v)) { M[, f] <- NA; next }
+    M[ok, f] <- v
+    logged[f] <- attr(v, "logged")
+  }
+  few <- sum(n_dist < min_distinct)
+  if (few) say("  ", few, " feature(s) with < ", min_distinct, " distinct values: multimodality not assessed (NA).")
+  if (jitter_ties) say("  Tied values dithered before the dip test and mixture models (jitter_ties = TRUE).")
+  if (log_skewed) {
+    add("modality_log_scale", stats::setNames(as.numeric(logged), use))
+    say("  ", sum(logged, na.rm = TRUE), " positive right-skewed feature(s) tested on the log scale.")
+  }
+  dip <- t(vapply(use, function(f) {
+    x <- M[, f]; x <- x[!is.na(x)]
+    if (!length(x)) return(c(stat = NA_real_, p = NA_real_))
+    d <- suppressWarnings(diptest::dip.test(x))
+    c(stat = unname(d$statistic), p = d$p.value)
+  }, numeric(2)))
+  add("dip_stat", dip[, "stat"]); add("dip_p", dip[, "p"])
+  add("gmm_components", vapply(use, function(f) .gmm_components(M[, f]), numeric(1)))
+  id_tab <- table(ids)
+  big_ids <- names(id_tab)[id_tab >= min_bouts_id]
+  if (length(big_ids)) {
+    add("within_id_multimodal", vapply(use, function(f) {
+      p <- vapply(big_ids, function(i) {
+        x <- M[ids == i, f]; x <- x[!is.na(x)]
+        if (length(x) < min_bouts_id || stats::sd(x) == 0) return(NA_real_)
+        suppressWarnings(diptest::dip.test(x)$p.value)
+      }, numeric(1))
+      if (all(is.na(p))) NA_real_ else mean(p < 0.05, na.rm = TRUE)
+    }, numeric(1)))
+  } else {
+    say("  No individual has >= ", min_bouts_id, " bouts; within_id_multimodal skipped.")
+  }
+
+  # ---- 3. Laplacian score ----------------------------------------------------------
+  say("Laplacian score (", laplacian_k, "-nearest-neighbour graph) ...")
+  add("laplacian", .laplacian_score(Xn, graph_cols = reps, k = laplacian_k))
+
+  # ---- 4. sparse k-means -------------------------------------------------------------
+  say("Sparse k-means over K ...")
+  Xr <- scale(Xn[, reps, drop = FALSE])
+  Xr[!is.finite(Xr)] <- 0
+  wb <- sparse_wbound
+  tuning <- NULL
+  if (is.null(wb)) {
+    k_mid <- k[ceiling(length(k) / 2)]
+    perm <- suppressWarnings(.sparse_kmeans_permute(Xr, K = k_mid, nperms = sparse_nperms))
+    wb <- if (sparse_rule == "one_se") perm$onese_w else perm$bestw
+    tuning <- tibble::tibble(wbound = perm$wbounds, gap = perm$gaps, gap_sd = perm$sdgaps,
+                             n_nonzero = perm$nnonzerows, chosen = perm$wbounds == wb)
+    say("  L1 bound tuned by permutation at K = ", k_mid, " (rule \"", sparse_rule, "\"): ", round(wb, 2),
+        " (range 1 to ", round(sqrt(ncol(Xr)), 2), "; ", perm$nnonzerows[perm$wbounds == wb], " of ",
+        ncol(Xr), " features kept at that K).")
+  }
+  sparse_k <- list()
+  for (kk in k) {
+    fit <- suppressWarnings(.sparse_kmeans(Xr, K = kk, wbounds = wb))
+    add("sparse_weight", stats::setNames(fit[[1]]$ws, reps), kk)
+    sparse_k[[length(sparse_k) + 1]] <- tibble::tibble(k = kk, wbound = wb, n_selected = sum(fit[[1]]$ws > 0),
+                                                       n_features = length(reps))
+  }
+  sparse_k <- dplyr::bind_rows(sparse_k)
+
+  # ---- 5. stability across individuals ------------------------------------------------
+  folds <- .id_folds(ids, n_folds)
+  stab_k <- NULL
+  if (is.null(folds)) {
+    say("Fewer than 2 individuals: stability skipped.")
+  } else {
+    say("Stability across individuals (", length(unique(folds)), " folds by individual) ...")
+    stab_k <- dplyr::bind_rows(lapply(k, function(kk) {
+      a <- vapply(sort(unique(folds)), function(f) .transfer_ari(Xr, folds == f, kk, nstart = 10), numeric(1))
+      tibble::tibble(k = kk, stability = mean(a, na.rm = TRUE), sd = stats::sd(a, na.rm = TRUE))
+    }))
+    stab_k$near_max <- stab_k$stability >= max(stab_k$stability, na.rm = TRUE) - stable_tol
+    largest_stable <- max(stab_k$k[stab_k$near_max %in% TRUE])
+    if (length(k) > 2 && largest_stable == max(k)) {
+      rlang::warn(paste0("Stability is still near its maximum at the largest K tested (", max(k),
+                         "); the range may be too narrow. Try a wider `k`."))
     }
-    few <- sum(n_dist < min_distinct)
-    if (few) {
-        say(
-            "  ",
-            few,
-            " feature(s) with < ",
-            min_distinct,
-            " distinct values: multimodality not assessed (NA)."
-        )
+    if (isTRUE(feature_stability)) {
+      for (kk in k) {
+        add("stability", vapply(use, function(f) {
+          x <- Xn[, f, drop = FALSE]
+          if (length(unique(x)) <= kk) return(NA_real_)
+          mean(vapply(sort(unique(folds)), function(fo) .transfer_ari(x, folds == fo, kk, nstart = 3), numeric(1)), na.rm = TRUE)
+        }, numeric(1)), kk)
+      }
     }
-    if (jitter_ties) {
-        say(
-            "  Tied values dithered before the dip test and mixture models (jitter_ties = TRUE)."
-        )
-    }
-    if (log_skewed) {
-        add("modality_log_scale", stats::setNames(as.numeric(logged), use))
-        say(
-            "  ",
-            sum(logged, na.rm = TRUE),
-            " positive right-skewed feature(s) tested on the log scale."
-        )
-    }
-    dip <- t(vapply(
-        use,
-        function(f) {
-            x <- M[, f]
-            x <- x[!is.na(x)]
-            if (!length(x)) {
-                return(c(stat = NA_real_, p = NA_real_))
-            }
-            d <- suppressWarnings(diptest::dip.test(x))
-            c(stat = unname(d$statistic), p = d$p.value)
-        },
-        numeric(2)
-    ))
-    add("dip_stat", dip[, "stat"])
-    add("dip_p", dip[, "p"])
-    add(
-        "gmm_components",
-        vapply(use, function(f) .gmm_components(M[, f]), numeric(1))
-    )
-    id_tab <- table(ids)
-    big_ids <- names(id_tab)[id_tab >= min_bouts_id]
-    if (length(big_ids)) {
-        add(
-            "within_id_multimodal",
-            vapply(
-                use,
-                function(f) {
-                    p <- vapply(
-                        big_ids,
-                        function(i) {
-                            x <- M[ids == i, f]
-                            x <- x[!is.na(x)]
-                            if (length(x) < min_bouts_id || stats::sd(x) == 0) {
-                                return(NA_real_)
-                            }
-                            suppressWarnings(diptest::dip.test(x)$p.value)
-                        },
-                        numeric(1)
-                    )
-                    if (all(is.na(p))) {
-                        NA_real_
-                    } else {
-                        mean(p < 0.05, na.rm = TRUE)
-                    }
-                },
-                numeric(1)
-            )
-        )
+  }
+
+  # ---- k-means on all representatives, all bouts, per K (kept per bout) ---------------
+  km_all <- lapply(k, function(kk) suppressWarnings(stats::kmeans(Xr, kk, nstart = 10, iter.max = 50))$cluster)
+  names(km_all) <- paste0("k", k)
+  # every non-feature column of `data` (keys such as id and bout, and context
+  # such as label or attachment), so add_clusters() can join clusters back
+  ctx <- names(df)[lengths(regmatches(names(df), gregexpr("__", names(df), fixed = TRUE))) != 2]
+  assignments <- dplyr::bind_cols(tibble::tibble(.row = seq_len(n)), df[ctx], tibble::as_tibble(km_all))
+
+  # ---- 6. labelled scores --------------------------------------------------------------
+  pairs <- NULL
+  clusters <- NULL
+  ari_lab <- NULL
+  has_label <- !is.null(label_col) && label_col %in% names(df)
+  n_labels  <- NA_integer_
+  if (has_label) {
+    lab <- as.character(df[[label_col]])
+    cnt <- table(lab[!is.na(lab)])
+    keep_lab <- sort(names(cnt)[cnt >= min_n])
+    if (length(keep_lab) >= 2) {
+      n_labels <- length(keep_lab)
+      say("Labelled scores on ", n_labels, " behaviours ...")
+      in_lab <- !is.na(lab) & lab %in% keep_lab
+      L <- lab[in_lab]
+      lab_sc <- t(vapply(use, function(f) .label_scores(X[in_lab, f], L), numeric(2)))
+      add("fisher", lab_sc[, "fisher"]); add("kw_epsilon2", lab_sc[, "kw_epsilon2"])
+      prs <- utils::combn(keep_lab, 2, simplify = FALSE)
+      pairs <- dplyr::bind_rows(lapply(use, function(f) {
+        x <- X[in_lab, f]
+        tibble::tibble(feature = f,
+                       label_a = vapply(prs, `[`, character(1), 1),
+                       label_b = vapply(prs, `[`, character(1), 2),
+                       separability = vapply(prs, function(p) .separability(x[L == p[1]], x[L == p[2]]), numeric(1)))
+      }))
+      ps <- pairs |> dplyr::summarise(med = stats::median(.data$separability, na.rm = TRUE),
+                                      min = min(.data$separability, na.rm = TRUE), .by = "feature")
+      add("pair_sep_median", stats::setNames(ps$med, ps$feature))
+      add("pair_sep_min", stats::setNames(ps$min, ps$feature))
+
+      # which behaviours end up together? k-means on all representatives at
+      # each K (all bouts), cross-tabulated against the labels afterwards
+      say("Clusters vs labels over K ...")
+      clus <- lapply(k, function(kk) {
+        cl <- km_all[[paste0("k", kk)]][in_lab]
+        list(ari = .ari(cl, L),
+             tab = tibble::as_tibble(as.data.frame(table(label = L, cluster = cl), stringsAsFactors = FALSE)) |>
+               dplyr::mutate(k = kk, cluster = as.integer(.data$cluster), n = as.integer(.data$Freq)) |>
+               dplyr::select("k", "label", "cluster", "n"))
+      })
+      clusters <- dplyr::bind_rows(lapply(clus, `[[`, "tab"))
+      ari_lab  <- tibble::tibble(k = k, ari_labels = vapply(clus, `[[`, numeric(1), "ari"))
+      if (!is.null(stab_k)) stab_k <- dplyr::left_join(stab_k, ari_lab, by = "k")
     } else {
-        say(
-            "  No individual has >= ",
-            min_bouts_id,
-            " bouts; within_id_multimodal skipped."
-        )
+      say("Fewer than 2 behaviours with >= ", min_n, " bouts; labelled scores skipped.")
     }
+  }
 
-    # ---- 3. Laplacian score ----------------------------------------------------------
-    say("Laplacian score (", laplacian_k, "-nearest-neighbour graph) ...")
-    add("laplacian", .laplacian_score(Xn, graph_cols = reps, k = laplacian_k))
-
-    # ---- 4. sparse k-means -------------------------------------------------------------
-    say("Sparse k-means over K ...")
-    Xr <- scale(Xn[, reps, drop = FALSE])
-    Xr[!is.finite(Xr)] <- 0
-    wb <- sparse_wbound
-    tuning <- NULL
-    if (is.null(wb)) {
-        k_mid <- k[ceiling(length(k) / 2)]
-        perm <- suppressWarnings(.sparse_kmeans_permute(
-            Xr,
-            K = k_mid,
-            nperms = sparse_nperms
-        ))
-        wb <- if (sparse_rule == "one_se") perm$onese_w else perm$bestw
-        tuning <- tibble::tibble(
-            wbound = perm$wbounds,
-            gap = perm$gaps,
-            gap_sd = perm$sdgaps,
-            n_nonzero = perm$nnonzerows,
-            chosen = perm$wbounds == wb
-        )
-        say(
-            "  L1 bound tuned by permutation at K = ",
-            k_mid,
-            " (rule \"",
-            sparse_rule,
-            "\"): ",
-            round(wb, 2),
-            " (range 1 to ",
-            round(sqrt(ncol(Xr)), 2),
-            "; ",
-            perm$nnonzerows[perm$wbounds == wb],
-            " of ",
-            ncol(Xr),
-            " features kept at that K)."
-        )
-    }
-    sparse_k <- list()
-    for (kk in k) {
-        fit <- suppressWarnings(.sparse_kmeans(Xr, K = kk, wbounds = wb))
-        add("sparse_weight", stats::setNames(fit[[1]]$ws, reps), kk)
-        sparse_k[[length(sparse_k) + 1]] <- tibble::tibble(
-            k = kk,
-            wbound = wb,
-            n_selected = sum(fit[[1]]$ws > 0),
-            n_features = length(reps)
-        )
-    }
-    sparse_k <- dplyr::bind_rows(sparse_k)
-
-    # ---- 5. stability across individuals ------------------------------------------------
-    folds <- .id_folds(ids, n_folds)
-    stab_k <- NULL
-    if (is.null(folds)) {
-        say("Fewer than 2 individuals: stability skipped.")
-    } else {
-        say(
-            "Stability across individuals (",
-            length(unique(folds)),
-            " folds by individual) ..."
-        )
-        stab_k <- dplyr::bind_rows(lapply(k, function(kk) {
-            a <- vapply(
-                sort(unique(folds)),
-                function(f) .transfer_ari(Xr, folds == f, kk, nstart = 10),
-                numeric(1)
-            )
-            tibble::tibble(
-                k = kk,
-                stability = mean(a, na.rm = TRUE),
-                sd = stats::sd(a, na.rm = TRUE)
-            )
-        }))
-        stab_k$near_max <- stab_k$stability >=
-            max(stab_k$stability, na.rm = TRUE) - stable_tol
-        largest_stable <- max(stab_k$k[stab_k$near_max %in% TRUE])
-        if (length(k) > 2 && largest_stable == max(k)) {
-            rlang::warn(paste0(
-                "Stability is still near its maximum at the largest K tested (",
-                max(k),
-                "); the range may be too narrow. Try a wider `k`."
-            ))
-        }
-        if (isTRUE(feature_stability)) {
-            for (kk in k) {
-                add(
-                    "stability",
-                    vapply(
-                        use,
-                        function(f) {
-                            x <- Xn[, f, drop = FALSE]
-                            if (length(unique(x)) <= kk) {
-                                return(NA_real_)
-                            }
-                            mean(
-                                vapply(
-                                    sort(unique(folds)),
-                                    function(fo) {
-                                        .transfer_ari(
-                                            x,
-                                            folds == fo,
-                                            kk,
-                                            nstart = 3
-                                        )
-                                    },
-                                    numeric(1)
-                                ),
-                                na.rm = TRUE
-                            )
-                        },
-                        numeric(1)
-                    ),
-                    kk
-                )
-            }
-        }
-    }
-
-    # ---- k-means on all representatives, all bouts, per K (kept per bout) ---------------
-    km_all <- lapply(k, function(kk) {
-        suppressWarnings(stats::kmeans(
-            Xr,
-            kk,
-            nstart = 10,
-            iter.max = 50
-        ))$cluster
-    })
-    names(km_all) <- paste0("k", k)
-    assignments <- tibble::tibble(.row = seq_len(n), !!id_col := df[[id_col]])
-    if (!is.null(label_col) && label_col %in% names(df)) {
-        assignments[[label_col]] <- df[[label_col]]
-    }
-    assignments <- dplyr::bind_cols(assignments, tibble::as_tibble(km_all))
-
-    # ---- 6. labelled scores --------------------------------------------------------------
-    pairs <- NULL
-    clusters <- NULL
-    ari_lab <- NULL
-    has_label <- !is.null(label_col) && label_col %in% names(df)
-    n_labels <- NA_integer_
-    if (has_label) {
-        lab <- as.character(df[[label_col]])
-        cnt <- table(lab[!is.na(lab)])
-        keep_lab <- sort(names(cnt)[cnt >= min_n])
-        if (length(keep_lab) >= 2) {
-            n_labels <- length(keep_lab)
-            say("Labelled scores on ", n_labels, " behaviours ...")
-            in_lab <- !is.na(lab) & lab %in% keep_lab
-            L <- lab[in_lab]
-            lab_sc <- t(vapply(
-                use,
-                function(f) .label_scores(X[in_lab, f], L),
-                numeric(2)
-            ))
-            add("fisher", lab_sc[, "fisher"])
-            add("kw_epsilon2", lab_sc[, "kw_epsilon2"])
-            prs <- utils::combn(keep_lab, 2, simplify = FALSE)
-            pairs <- dplyr::bind_rows(lapply(use, function(f) {
-                x <- X[in_lab, f]
-                tibble::tibble(
-                    feature = f,
-                    label_a = vapply(prs, `[`, character(1), 1),
-                    label_b = vapply(prs, `[`, character(1), 2),
-                    separability = vapply(
-                        prs,
-                        function(p) .separability(x[L == p[1]], x[L == p[2]]),
-                        numeric(1)
-                    )
-                )
-            }))
-            ps <- pairs |>
-                dplyr::summarise(
-                    med = stats::median(.data$separability, na.rm = TRUE),
-                    min = min(.data$separability, na.rm = TRUE),
-                    .by = "feature"
-                )
-            add("pair_sep_median", stats::setNames(ps$med, ps$feature))
-            add("pair_sep_min", stats::setNames(ps$min, ps$feature))
-
-            # which behaviours end up together? k-means on all representatives at
-            # each K (all bouts), cross-tabulated against the labels afterwards
-            say("Clusters vs labels over K ...")
-            clus <- lapply(k, function(kk) {
-                cl <- km_all[[paste0("k", kk)]][in_lab]
-                list(
-                    ari = .ari(cl, L),
-                    tab = tibble::as_tibble(as.data.frame(
-                        table(label = L, cluster = cl),
-                        stringsAsFactors = FALSE
-                    )) |>
-                        dplyr::mutate(
-                            k = kk,
-                            cluster = as.integer(.data$cluster),
-                            n = as.integer(.data$Freq)
-                        ) |>
-                        dplyr::select("k", "label", "cluster", "n")
-                )
-            })
-            clusters <- dplyr::bind_rows(lapply(clus, `[[`, "tab"))
-            ari_lab <- tibble::tibble(
-                k = k,
-                ari_labels = vapply(clus, `[[`, numeric(1), "ari")
-            )
-            if (!is.null(stab_k)) {
-                stab_k <- dplyr::left_join(stab_k, ari_lab, by = "k")
-            }
-        } else {
-            say(
-                "Fewer than 2 behaviours with >= ",
-                min_n,
-                " bouts; labelled scores skipped."
-            )
-        }
-    }
-
-    # ---- assemble -------------------------------------------------------------------------
-    scores <- dplyr::bind_rows(scores)
-    out <- structure(
-        list(
-            summary = .screen_summary(scores, red, feat, unusable, data),
-            scores = scores,
-            pairs = pairs,
-            groups = red,
-            stability = stab_k,
-            sparse = sparse_k,
-            clusters = clusters,
-            cluster_agreement = ari_lab,
-            assignments = assignments,
-            settings = list(
-                k = k,
-                cor_threshold = cor_threshold,
-                rep_prefer = rep_prefer,
-                norm_method = norm_method,
-                stable_tol = stable_tol,
-                n_folds = n_folds,
-                laplacian_k = laplacian_k,
-                jitter_ties = jitter_ties,
-                min_distinct = min_distinct,
-                log_skewed = log_skewed,
-                sparse_wbound = wb,
-                sparse_rule = if (is.null(sparse_wbound)) {
-                    sparse_rule
-                } else {
-                    "user"
-                },
-                sparse_tuning = tuning,
-                n_bouts = n,
-                n_individuals = length(unique(ids)),
-                n_labels = n_labels,
-                label_col = if (has_label) label_col else NA_character_,
-                seed = seed
-            )
-        ),
-        class = "feature_screen"
-    )
-    say(
-        "Done in ",
-        round(as.numeric(difftime(Sys.time(), t0, units = "secs")), 1),
-        " s."
-    )
-    out
+  # ---- assemble -------------------------------------------------------------------------
+  scores <- dplyr::bind_rows(scores)
+  out <- structure(list(
+    summary   = .screen_summary(scores, red, feat, unusable, data),
+    scores    = scores,
+    pairs     = pairs,
+    groups    = red,
+    stability = stab_k,
+    sparse    = sparse_k,
+    clusters  = clusters,
+    cluster_agreement = ari_lab,
+    assignments = assignments,
+    settings  = list(k = k, cor_threshold = cor_threshold, rep_prefer = rep_prefer, norm_method = norm_method,
+                     stable_tol = stable_tol, n_folds = n_folds, laplacian_k = laplacian_k,
+                     jitter_ties = jitter_ties, min_distinct = min_distinct, log_skewed = log_skewed,
+                     sparse_wbound = wb, sparse_rule = if (is.null(sparse_wbound)) sparse_rule else "user",
+                     sparse_tuning = tuning,
+                     n_bouts = n, n_individuals = length(unique(ids)), n_labels = n_labels,
+                     label_col = if (has_label) label_col else NA_character_, seed = seed)
+  ), class = "feature_screen")
+  say("Done in ", round(as.numeric(difftime(Sys.time(), t0, units = "secs")), 1), " s.")
+  out
 }
 
 # =============================================================================
@@ -4595,52 +4723,39 @@ screen_features <- function(
 # Complete-linkage clustering on 1 - |Spearman rho|; every pair within a group
 # has |rho| >= threshold. Representative = highest mean |rho| to the others.
 .redundancy_groups <- function(X, threshold, prefer = NULL) {
-    R <- apply(X, 2, rank, na.last = "keep", ties.method = "average") # rank once, then Pearson
-    r <- suppressWarnings(stats::cor(R, use = "pairwise.complete.obs"))
-    r[is.na(r)] <- 0
-    a <- abs(r)
-    grp <- if (ncol(X) > 1) {
-        stats::cutree(
-            stats::hclust(stats::as.dist(1 - a), method = "complete"),
-            h = 1 - threshold
-        )
-    } else {
-        stats::setNames(1L, colnames(X))
+  R <- apply(X, 2, rank, na.last = "keep", ties.method = "average")   # rank once, then Pearson
+  r <- suppressWarnings(stats::cor(R, use = "pairwise.complete.obs"))
+  r[is.na(r)] <- 0
+  a <- abs(r)
+  grp <- if (ncol(X) > 1) {
+    stats::cutree(stats::hclust(stats::as.dist(1 - a), method = "complete"), h = 1 - threshold)
+  } else stats::setNames(1L, colnames(X))
+  # renumber groups in column order
+  grp <- match(grp, unique(grp))
+  res <- tibble::tibble(feature = colnames(X), group = grp)
+  res$group_size <- as.integer(table(grp)[as.character(grp)])
+  res$mean_abs_rho <- vapply(seq_len(ncol(X)), function(j) {
+    m <- which(grp == grp[j] & seq_len(ncol(X)) != j)
+    if (length(m)) mean(a[j, m]) else NA_real_
+  }, numeric(1))
+  res$is_representative <- FALSE
+  fam <- sub("__.*", "", res$feature)
+  for (g in unique(grp)) {
+    m <- which(grp == g)
+    if (length(m) > 1 && length(prefer)) {
+      # most interpretable family present, then most central (3 dp, so exact
+      # rank twins such as sd / variance tie), then the shortest name
+      fr <- match(fam[m], prefer); fr[is.na(fr)] <- length(prefer) + 1
+      m  <- m[fr == min(fr)]
+      cen <- round(res$mean_abs_rho[m], 3)
+      m  <- m[cen == max(cen)]
+      m  <- m[order(nchar(res$feature[m]))][1]
     }
-    # renumber groups in column order
-    grp <- match(grp, unique(grp))
-    res <- tibble::tibble(feature = colnames(X), group = grp)
-    res$group_size <- as.integer(table(grp)[as.character(grp)])
-    res$mean_abs_rho <- vapply(
-        seq_len(ncol(X)),
-        function(j) {
-            m <- which(grp == grp[j] & seq_len(ncol(X)) != j)
-            if (length(m)) mean(a[j, m]) else NA_real_
-        },
-        numeric(1)
-    )
-    res$is_representative <- FALSE
-    fam <- sub("__.*", "", res$feature)
-    for (g in unique(grp)) {
-        m <- which(grp == g)
-        if (length(m) > 1 && length(prefer)) {
-            # most interpretable family present, then most central (3 dp, so exact
-            # rank twins such as sd / variance tie), then the shortest name
-            fr <- match(fam[m], prefer)
-            fr[is.na(fr)] <- length(prefer) + 1
-            m <- m[fr == min(fr)]
-            cen <- round(res$mean_abs_rho[m], 3)
-            m <- m[cen == max(cen)]
-            m <- m[order(nchar(res$feature[m]))][1]
-        }
-        best <- if (length(m) == 1) m else m[which.max(res$mean_abs_rho[m])]
-        res$is_representative[best] <- TRUE
-    }
-    res$representative <- res$feature[res$is_representative][match(
-        res$group,
-        res$group[res$is_representative]
-    )]
-    res
+    best <- if (length(m) == 1) m else m[which.max(res$mean_abs_rho[m])]
+    res$is_representative[best] <- TRUE
+  }
+  res$representative <- res$feature[res$is_representative][match(res$group, res$group[res$is_representative])]
+  res
 }
 
 # Number of components by ICL (BIC minus an entropy penalty for overlapping
@@ -4648,50 +4763,21 @@ screen_features <- function(
 # at n in the thousands (most features hit the cap); ICL favours components
 # that are actually separated.
 .gmm_components <- function(x, max_n = 3000, G = 1:5) {
-    x <- x[!is.na(x)]
-    if (length(x) > max_n) {
-        x <- sample(x, max_n)
-    }
-    if (length(unique(x)) < 5) {
-        return(NA_real_)
-    }
-    # ICL computed here as in mclust::mclustICL / icl.Mclust (identical values):
-    # mclustICL itself calls mclustBIC unqualified, so it fails unless mclust is attached
-    icl <- tryCatch(
-        .quiet({
-            bic <- mclust::mclustBIC(
-                x,
-                G = G,
-                modelNames = "V",
-                verbose = FALSE
-            )
-            vapply(
-                seq_along(G),
-                function(i) {
-                    if (is.na(bic[i, 1])) {
-                        return(NA_real_)
-                    }
-                    s <- mclust::summaryMclustBIC(
-                        bic,
-                        x,
-                        G = G[i],
-                        modelNames = "V"
-                    )
-                    if (is.null(s$z)) {
-                        s$bic
-                    } else {
-                        s$bic + 2 * sum(log(apply(s$z, 1, max)))
-                    }
-                },
-                numeric(1)
-            )
-        }),
-        error = function(e) NULL
-    )
-    if (is.null(icl) || all(is.na(icl))) {
-        return(NA_real_)
-    }
-    as.numeric(G[which.max(icl)]) # larger is better, as mclust's BIC
+  x <- x[!is.na(x)]
+  if (length(x) > max_n) x <- sample(x, max_n)
+  if (length(unique(x)) < 5) return(NA_real_)
+  # ICL computed here as in mclust::mclustICL / icl.Mclust (identical values):
+  # mclustICL itself calls mclustBIC unqualified, so it fails unless mclust is attached
+  icl <- tryCatch(.quiet({
+    bic <- mclust::mclustBIC(x, G = G, modelNames = "V", verbose = FALSE)
+    vapply(seq_along(G), function(i) {
+      if (is.na(bic[i, 1])) return(NA_real_)
+      s <- mclust::summaryMclustBIC(bic, x, G = G[i], modelNames = "V")
+      if (is.null(s$z)) s$bic else s$bic + 2 * sum(log(apply(s$z, 1, max)))
+    }, numeric(1))
+  }), error = function(e) NULL)
+  if (is.null(icl) || all(is.na(icl))) return(NA_real_)
+  as.numeric(G[which.max(icl)])   # larger is better, as mclust's BIC
 }
 
 # Prepare one feature for the modality tests: optional log for strictly
@@ -4701,67 +4787,46 @@ screen_features <- function(
 # distinct values turns a step-valued feature back into the continuous
 # distribution it approximates. NULL if too few distinct values to judge.
 .modality_values <- function(x, log_skewed, jitter_ties, min_distinct) {
-    x <- x[!is.na(x)]
-    u <- sort(unique(x))
-    if (length(u) < min_distinct) {
-        return(NULL)
-    }
-    logged <- FALSE
-    if (log_skewed && u[1] > 0) {
-        d <- x - mean(x)
-        if (mean(d^3) / mean(d^2)^1.5 > 1) {
-            x <- log(x)
-            u <- sort(unique(x))
-            logged <- TRUE
-        }
-    }
-    if (jitter_ties && length(u) < length(x)) {
-        h <- stats::median(diff(u)) / 2
-        x <- x + stats::runif(length(x), -h, h)
-    }
-    structure(x, logged = logged)
+  x <- x[!is.na(x)]
+  u <- sort(unique(x))
+  if (length(u) < min_distinct) return(NULL)
+  logged <- FALSE
+  if (log_skewed && u[1] > 0) {
+    d <- x - mean(x)
+    if (mean(d^3) / mean(d^2)^1.5 > 1) { x <- log(x); u <- sort(unique(x)); logged <- TRUE }
+  }
+  if (jitter_ties && length(u) < length(x)) {
+    h <- stats::median(diff(u)) / 2
+    x <- x + stats::runif(length(x), -h, h)
+  }
+  structure(x, logged = logged)
 }
 
 # Laplacian score (He et al. 2005), as Rdimtools::do.lscore but with a sparse
 # k-NN graph: S_ij = exp(-d_ij^2 / t) for union-symmetrised neighbours.
 .laplacian_score <- function(Xn, graph_cols, k = 10, t = NULL) {
-    G <- Xn[, graph_cols, drop = FALSE]
-    n <- nrow(G)
-    kk <- min(k + 1, n)
-    nn <- RANN::nn2(G, k = kk)
-    i <- rep(seq_len(n), kk - 1)
-    j <- as.vector(nn$nn.idx[, -1, drop = FALSE])
-    d2 <- as.vector(nn$nn.dists[, -1, drop = FALSE])^2
-    if (is.null(t)) {
-        t <- mean(d2)
-    }
-    if (!is.finite(t) || t <= 0) {
-        t <- 1
-    }
-    # union symmetrisation: keep each unordered pair once
-    key <- paste(pmin(i, j), pmax(i, j))
-    keep <- !duplicated(key) & i != j
-    i <- i[keep]
-    j <- j[keep]
-    w <- exp(-d2[keep] / t)
-    deg <- tabulate(i, n) * 0
-    deg <- deg +
-        vapply(
-            split(c(w, w), factor(c(i, j), levels = seq_len(n))),
-            sum,
-            numeric(1)
-        )
-    vapply(
-        colnames(Xn),
-        function(f) {
-            fr <- Xn[, f]
-            ft <- fr - sum(fr * deg) / sum(deg)
-            num <- sum(w * (ft[i] - ft[j])^2) # f' L f for the symmetric graph
-            den <- sum(deg * ft^2)
-            if (den <= 0) NA_real_ else num / den
-        },
-        numeric(1)
-    )
+  G  <- Xn[, graph_cols, drop = FALSE]
+  n  <- nrow(G)
+  kk <- min(k + 1, n)
+  nn <- RANN::nn2(G, k = kk)
+  i  <- rep(seq_len(n), kk - 1)
+  j  <- as.vector(nn$nn.idx[, -1, drop = FALSE])
+  d2 <- as.vector(nn$nn.dists[, -1, drop = FALSE])^2
+  if (is.null(t)) t <- mean(d2)
+  if (!is.finite(t) || t <= 0) t <- 1
+  # union symmetrisation: keep each unordered pair once
+  key <- paste(pmin(i, j), pmax(i, j))
+  keep <- !duplicated(key) & i != j
+  i <- i[keep]; j <- j[keep]; w <- exp(-d2[keep] / t)
+  deg <- tabulate(i, n) * 0
+  deg <- deg + vapply(split(c(w, w), factor(c(i, j), levels = seq_len(n))), sum, numeric(1))
+  vapply(colnames(Xn), function(f) {
+    fr <- Xn[, f]
+    ft <- fr - sum(fr * deg) / sum(deg)
+    num <- sum(w * (ft[i] - ft[j])^2)          # f' L f for the symmetric graph
+    den <- sum(deg * ft^2)
+    if (den <= 0) NA_real_ else num / den
+  }, numeric(1))
 }
 
 # ---- sparse k-means (Witten & Tibshirani 2010), following sparcl 1.0.4 -------------
@@ -4769,254 +4834,145 @@ screen_features <- function(
 # KMeansSparseCluster.permute; only the nearest-centre computation differs
 # (bouts x K instead of a full bouts x bouts distance matrix).
 .skm_wcss <- function(x, Cs) {
-    wcss <- numeric(ncol(x))
-    for (k in unique(Cs)) {
-        w <- Cs == k
-        if (sum(w) > 1) {
-            wcss <- wcss +
-                colSums(
-                    scale(x[w, , drop = FALSE], center = TRUE, scale = FALSE)^2
-                )
-        }
-    }
-    bcss <- colSums(scale(x, center = TRUE, scale = FALSE)^2) - wcss
-    list(wcss.perfeature = wcss, bcss.perfeature = bcss)
+  wcss <- numeric(ncol(x))
+  for (k in unique(Cs)) {
+    w <- Cs == k
+    if (sum(w) > 1) wcss <- wcss + colSums(scale(x[w, , drop = FALSE], center = TRUE, scale = FALSE)^2)
+  }
+  bcss <- colSums(scale(x, center = TRUE, scale = FALSE)^2) - wcss
+  list(wcss.perfeature = wcss, bcss.perfeature = bcss)
 }
 .skm_soft <- function(x, d) sign(x) * pmax(0, abs(x) - d)
-.skm_l2n <- function(v) sqrt(sum(v^2))
+.skm_l2n  <- function(v) sqrt(sum(v^2))
 .skm_binary_search <- function(argu, sumabs) {
-    if (.skm_l2n(argu) == 0 || sum(abs(argu / .skm_l2n(argu))) <= sumabs) {
-        return(0)
-    }
-    lam1 <- 0
-    lam2 <- max(abs(argu)) - 1e-5
-    iter <- 1
-    while (iter <= 15 && (lam2 - lam1) > 1e-4) {
-        su <- .skm_soft(argu, (lam1 + lam2) / 2)
-        if (sum(abs(su / .skm_l2n(su))) < sumabs) {
-            lam2 <- (lam1 + lam2) / 2
-        } else {
-            lam1 <- (lam1 + lam2) / 2
-        }
-        iter <- iter + 1
-    }
-    (lam1 + lam2) / 2
+  if (.skm_l2n(argu) == 0 || sum(abs(argu / .skm_l2n(argu))) <= sumabs) return(0)
+  lam1 <- 0; lam2 <- max(abs(argu)) - 1e-5; iter <- 1
+  while (iter <= 15 && (lam2 - lam1) > 1e-4) {
+    su <- .skm_soft(argu, (lam1 + lam2) / 2)
+    if (sum(abs(su / .skm_l2n(su))) < sumabs) lam2 <- (lam1 + lam2) / 2 else lam1 <- (lam1 + lam2) / 2
+    iter <- iter + 1
+  }
+  (lam1 + lam2) / 2
 }
 .skm_update_ws <- function(x, Cs, l1bound) {
-    wcss <- .skm_wcss(x, Cs)$wcss.perfeature
-    tss <- .skm_wcss(x, rep(1, nrow(x)))$wcss.perfeature
-    lam <- .skm_binary_search(-wcss + tss, l1bound)
-    ws <- .skm_soft(-wcss + tss, lam)
-    ws / .skm_l2n(ws)
+  wcss <- .skm_wcss(x, Cs)$wcss.perfeature
+  tss  <- .skm_wcss(x, rep(1, nrow(x)))$wcss.perfeature
+  lam  <- .skm_binary_search(-wcss + tss, l1bound)
+  ws   <- .skm_soft(-wcss + tss, lam)
+  ws / .skm_l2n(ws)
 }
 .skm_update_cs <- function(x, K, ws, Cs) {
-    x <- x[, ws != 0, drop = FALSE]
-    z <- sweep(x, 2, sqrt(ws[ws != 0]), "*")
-    mus <- NULL
-    if (!is.null(Cs)) {
-        for (k in unique(Cs)) {
-            if (sum(Cs == k) > 1) {
-                mus <- rbind(mus, colMeans(z[Cs == k, , drop = FALSE]))
-            }
-            if (sum(Cs == k) == 1) mus <- rbind(mus, z[Cs == k, ])
-        }
+  x <- x[, ws != 0, drop = FALSE]
+  z <- sweep(x, 2, sqrt(ws[ws != 0]), "*")
+  mus <- NULL
+  if (!is.null(Cs)) {
+    for (k in unique(Cs)) {
+      if (sum(Cs == k) > 1) mus <- rbind(mus, colMeans(z[Cs == k, , drop = FALSE]))
+      if (sum(Cs == k) == 1) mus <- rbind(mus, z[Cs == k, ])
     }
-    if (is.null(mus)) {
-        return(stats::kmeans(z, centers = K, nstart = 10)$cluster)
-    }
-    d2 <- vapply(
-        seq_len(nrow(mus)),
-        function(c) rowSums(sweep(z, 2, mus[c, ])^2),
-        numeric(nrow(z))
-    )
-    nearest <- if (is.matrix(d2)) max.col(-d2, ties.method = "first") else 1L
-    km <- if (length(unique(nearest)) == K) {
-        stats::kmeans(z, centers = mus)
-    } else {
-        stats::kmeans(z, centers = K, nstart = 10)
-    }
-    km$cluster
+  }
+  if (is.null(mus)) return(stats::kmeans(z, centers = K, nstart = 10)$cluster)
+  d2 <- vapply(seq_len(nrow(mus)), function(c) rowSums(sweep(z, 2, mus[c, ])^2), numeric(nrow(z)))
+  nearest <- if (is.matrix(d2)) max.col(-d2, ties.method = "first") else 1L
+  km <- if (length(unique(nearest)) == K) stats::kmeans(z, centers = mus) else stats::kmeans(z, centers = K, nstart = 10)
+  km$cluster
 }
 .sparse_kmeans <- function(x, K, wbounds = NULL, nstart = 20, maxiter = 6) {
-    if (is.null(wbounds)) {
-        wbounds <- seq(1.1, sqrt(ncol(x)), len = 20)
+  if (is.null(wbounds)) wbounds <- seq(1.1, sqrt(ncol(x)), len = 20)
+  if (min(wbounds) <= 1) rlang::abort("Sparse k-means: wbounds must be > 1.")
+  Cs  <- stats::kmeans(x, centers = K, nstart = nstart)$cluster
+  out <- list()
+  for (i in seq_along(wbounds)) {
+    ws <- rep(1 / sqrt(ncol(x)), ncol(x))
+    ws.old <- stats::rnorm(ncol(x))
+    niter <- 0
+    while ((sum(abs(ws - ws.old)) / sum(abs(ws.old))) > 1e-4 && niter < maxiter) {
+      niter <- niter + 1
+      ws.old <- ws
+      if (niter > 1) Cs <- .skm_update_cs(x, K, ws, Cs)
+      ws <- .skm_update_ws(x, Cs, wbounds[i])
     }
-    if (min(wbounds) <= 1) {
-        rlang::abort("Sparse k-means: wbounds must be > 1.")
-    }
-    Cs <- stats::kmeans(x, centers = K, nstart = nstart)$cluster
-    out <- list()
-    for (i in seq_along(wbounds)) {
-        ws <- rep(1 / sqrt(ncol(x)), ncol(x))
-        ws.old <- stats::rnorm(ncol(x))
-        niter <- 0
-        while (
-            (sum(abs(ws - ws.old)) / sum(abs(ws.old))) > 1e-4 && niter < maxiter
-        ) {
-            niter <- niter + 1
-            ws.old <- ws
-            if (niter > 1) {
-                Cs <- .skm_update_cs(x, K, ws, Cs)
-            }
-            ws <- .skm_update_ws(x, Cs, wbounds[i])
-        }
-        out[[i]] <- list(ws = ws, Cs = Cs, wbound = wbounds[i])
-    }
-    out
+    out[[i]] <- list(ws = ws, Cs = Cs, wbound = wbounds[i])
+  }
+  out
 }
-.sparse_kmeans_permute <- function(
-    x,
-    K,
-    nperms = 25,
-    wbounds = NULL,
-    nvals = 10
-) {
-    if (is.null(wbounds)) {
-        wbounds <- exp(seq(log(1.2), log(sqrt(ncol(x)) * 0.9), len = nvals))
-    }
-    permx <- lapply(seq_len(nperms), function(i) apply(x, 2, sample))
-    out <- .sparse_kmeans(x, K, wbounds)
-    tots <- vapply(
-        out,
-        function(o) sum(o$ws * .skm_wcss(x, o$Cs)$bcss.perfeature),
-        numeric(1)
-    )
-    permtots <- vapply(
-        permx,
-        function(px) {
-            po <- .sparse_kmeans(px, K, wbounds)
-            vapply(
-                po,
-                function(o) sum(o$ws * .skm_wcss(px, o$Cs)$bcss.perfeature),
-                numeric(1)
-            )
-        },
-        numeric(length(wbounds))
-    )
-    permtots <- matrix(permtots, nrow = length(wbounds))
-    gaps <- log(tots) - rowMeans(log(permtots))
-    sdgaps <- apply(log(permtots), 1, stats::sd)
-    imax <- which.max(gaps)
-    list(
-        tots = tots,
-        permtots = permtots,
-        gaps = gaps,
-        sdgaps = sdgaps,
-        wbounds = wbounds,
-        nnonzerows = vapply(out, function(o) sum(o$ws != 0), numeric(1)),
-        bestw = wbounds[imax], # sparcl: largest gap
-        # Witten & Tibshirani 2010 alternative: smallest bound whose gap is within
-        # one sd of log(O*(s)) of the largest gap -> sparser, nearly as good
-        onese_w = wbounds[min(which(gaps >= gaps[imax] - sdgaps))]
-    )
+.sparse_kmeans_permute <- function(x, K, nperms = 25, wbounds = NULL, nvals = 10) {
+  if (is.null(wbounds)) wbounds <- exp(seq(log(1.2), log(sqrt(ncol(x)) * 0.9), len = nvals))
+  permx <- lapply(seq_len(nperms), function(i) apply(x, 2, sample))
+  out  <- .sparse_kmeans(x, K, wbounds)
+  tots <- vapply(out, function(o) sum(o$ws * .skm_wcss(x, o$Cs)$bcss.perfeature), numeric(1))
+  permtots <- vapply(permx, function(px) {
+    po <- .sparse_kmeans(px, K, wbounds)
+    vapply(po, function(o) sum(o$ws * .skm_wcss(px, o$Cs)$bcss.perfeature), numeric(1))
+  }, numeric(length(wbounds)))
+  permtots <- matrix(permtots, nrow = length(wbounds))
+  gaps   <- log(tots) - rowMeans(log(permtots))
+  sdgaps <- apply(log(permtots), 1, stats::sd)
+  imax   <- which.max(gaps)
+  list(tots = tots, permtots = permtots, gaps = gaps, sdgaps = sdgaps, wbounds = wbounds,
+       nnonzerows = vapply(out, function(o) sum(o$ws != 0), numeric(1)),
+       bestw = wbounds[imax],                                        # sparcl: largest gap
+       # Witten & Tibshirani 2010 alternative: smallest bound whose gap is within
+       # one sd of log(O*(s)) of the largest gap -> sparser, nearly as good
+       onese_w = wbounds[min(which(gaps >= gaps[imax] - sdgaps))])
 }
 
 # Assign individuals to folds with roughly equal numbers of bouts.
 .id_folds <- function(ids, n_folds) {
-    u <- unique(ids)
-    if (length(u) < 2) {
-        return(NULL)
-    }
-    nf <- min(n_folds, length(u))
-    sz <- table(ids)[u]
-    ord <- u[order(-as.numeric(sz), stats::runif(length(u)))]
-    load <- numeric(nf)
-    f_of <- stats::setNames(integer(length(u)), ord)
-    for (x in ord) {
-        b <- which.min(load)
-        f_of[x] <- b
-        load[b] <- load[b] + sz[[x]]
-    }
-    unname(f_of[ids])
+  u <- unique(ids)
+  if (length(u) < 2) return(NULL)
+  nf <- min(n_folds, length(u))
+  sz <- table(ids)[u]
+  ord <- u[order(-as.numeric(sz), stats::runif(length(u)))]
+  load <- numeric(nf); f_of <- stats::setNames(integer(length(u)), ord)
+  for (x in ord) { b <- which.min(load); f_of[x] <- b; load[b] <- load[b] + sz[[x]] }
+  unname(f_of[ids])
 }
 
 # Cluster the training rows, assign the test rows to the nearest centre, and
 # compare with clustering the test rows directly (adjusted Rand index).
 .transfer_ari <- function(X, test, k, nstart = 10) {
-    tr <- X[!test, , drop = FALSE]
-    te <- X[test, , drop = FALSE]
-    if (nrow(te) <= k || nrow(tr) <= k) {
-        return(NA_real_)
-    }
-    km_tr <- tryCatch(
-        suppressWarnings(stats::kmeans(tr, k, nstart = nstart, iter.max = 50)),
-        error = function(e) NULL
-    )
-    km_te <- tryCatch(
-        suppressWarnings(stats::kmeans(te, k, nstart = nstart, iter.max = 50)),
-        error = function(e) NULL
-    )
-    if (is.null(km_tr) || is.null(km_te)) {
-        return(NA_real_)
-    }
-    cen <- km_tr$centers
-    d <- vapply(
-        seq_len(nrow(cen)),
-        function(c) rowSums(sweep(te, 2, cen[c, ])^2),
-        numeric(nrow(te))
-    )
-    pred <- if (is.matrix(d)) {
-        max.col(-d, ties.method = "first")
-    } else {
-        which.min(d)
-    }
-    .ari(pred, km_te$cluster)
+  tr <- X[!test, , drop = FALSE]; te <- X[test, , drop = FALSE]
+  if (nrow(te) <= k || nrow(tr) <= k) return(NA_real_)
+  km_tr <- tryCatch(suppressWarnings(stats::kmeans(tr, k, nstart = nstart, iter.max = 50)), error = function(e) NULL)
+  km_te <- tryCatch(suppressWarnings(stats::kmeans(te, k, nstart = nstart, iter.max = 50)), error = function(e) NULL)
+  if (is.null(km_tr) || is.null(km_te)) return(NA_real_)
+  cen  <- km_tr$centers
+  d    <- vapply(seq_len(nrow(cen)), function(c) rowSums(sweep(te, 2, cen[c, ])^2), numeric(nrow(te)))
+  pred <- if (is.matrix(d)) max.col(-d, ties.method = "first") else which.min(d)
+  .ari(pred, km_te$cluster)
 }
 
 .ari <- function(a, b) {
-    tab <- table(a, b)
-    ch2 <- function(x) sum(x * (x - 1) / 2)
-    s_ij <- ch2(tab)
-    s_a <- ch2(rowSums(tab))
-    s_b <- ch2(colSums(tab))
-    nn <- ch2(sum(tab))
-    expct <- s_a * s_b / nn
-    mx <- (s_a + s_b) / 2
-    if (mx == expct) {
-        return(NA_real_)
-    }
-    (s_ij - expct) / (mx - expct)
+  tab <- table(a, b)
+  ch2 <- function(x) sum(x * (x - 1) / 2)
+  s_ij <- ch2(tab); s_a <- ch2(rowSums(tab)); s_b <- ch2(colSums(tab)); nn <- ch2(sum(tab))
+  expct <- s_a * s_b / nn
+  mx <- (s_a + s_b) / 2
+  if (mx == expct) return(NA_real_)
+  (s_ij - expct) / (mx - expct)
 }
 
 .label_scores <- function(x, L) {
-    ok <- !is.na(x)
-    x <- x[ok]
-    L <- L[ok]
-    if (length(unique(L)) < 2) {
-        return(c(fisher = NA_real_, kw_epsilon2 = NA_real_))
-    }
-    mu <- mean(x)
-    grp <- split(x, L)
-    num <- sum(vapply(
-        grp,
-        function(g) length(g) * (mean(g) - mu)^2,
-        numeric(1)
-    ))
-    den <- sum(vapply(
-        grp,
-        function(g) if (length(g) > 1) length(g) * stats::var(g) else 0,
-        numeric(1)
-    )) # as Rdimtools::do.fscore
-    H <- suppressWarnings(unname(stats::kruskal.test(x, factor(L))$statistic))
-    nn <- length(x)
-    c(
-        fisher = if (den > 0) num / den else NA_real_,
-        kw_epsilon2 = H * (nn + 1) / (nn^2 - 1)
-    )
+  ok <- !is.na(x); x <- x[ok]; L <- L[ok]
+  if (length(unique(L)) < 2) return(c(fisher = NA_real_, kw_epsilon2 = NA_real_))
+  mu  <- mean(x)
+  grp <- split(x, L)
+  num <- sum(vapply(grp, function(g) length(g) * (mean(g) - mu)^2, numeric(1)))
+  den <- sum(vapply(grp, function(g) if (length(g) > 1) length(g) * stats::var(g) else 0, numeric(1)))  # as Rdimtools::do.fscore
+  H   <- suppressWarnings(unname(stats::kruskal.test(x, factor(L))$statistic))
+  nn  <- length(x)
+  c(fisher = if (den > 0) num / den else NA_real_, kw_epsilon2 = H * (nn + 1) / (nn^2 - 1))
 }
 
 # max(AUC, 1 - AUC) via the rank-sum identity (same as winlen_sensitivity()).
 .separability <- function(a, b) {
-    a <- a[!is.na(a)]
-    b <- b[!is.na(b)]
-    if (!length(a) || !length(b)) {
-        return(NA_real_)
-    }
-    r <- rank(c(a, b))
-    n1 <- length(a)
-    n2 <- length(b)
-    auc <- (sum(r[seq_len(n1)]) - n1 * (n1 + 1) / 2) / (n1 * n2)
-    max(auc, 1 - auc)
+  a <- a[!is.na(a)]; b <- b[!is.na(b)]
+  if (!length(a) || !length(b)) return(NA_real_)
+  r  <- rank(c(a, b))
+  n1 <- length(a); n2 <- length(b)
+  auc <- (sum(r[seq_len(n1)]) - n1 * (n1 + 1) / 2) / (n1 * n2)
+  max(auc, 1 - auc)
 }
 
 # =============================================================================
@@ -5026,223 +4982,102 @@ screen_features <- function(
 # Feature columns: exactly two "__" in the name; `feature_set` via the
 # feature_info attribute (fallback: first part of the name).
 .screen_cols <- function(data, feature_set, cols) {
-    nms <- names(data)
-    feat <- nms[
-        lengths(regmatches(nms, gregexpr("__", nms, fixed = TRUE))) == 2
-    ]
-    if (!length(feat)) {
-        rlang::abort(
-            "No `<family>__<stream>__<feature>` columns: is `data` the output of calc_features()?"
-        )
+  nms  <- names(data)
+  feat <- nms[lengths(regmatches(nms, gregexpr("__", nms, fixed = TRUE))) == 2]
+  if (!length(feat)) rlang::abort("No `<family>__<stream>__<feature>` columns: is `data` the output of calc_features()?")
+  if (!is.null(feature_set) && !is.null(cols)) rlang::abort("Give either `feature_set` or `cols`, not both.")
+  if (!is.null(cols)) {
+    bad <- setdiff(cols, feat)
+    if (length(bad)) rlang::abort(paste0("`cols` not among feature columns: ", paste(bad, collapse = ", ")))
+    return(cols)
+  }
+  if (!is.null(feature_set)) {
+    info <- attr(data, "feature_info", exact = TRUE)
+    member <- if (!is.null(info)) unique(info[info$column %in% feat, c("column", "feature_set")]) else
+      tibble::tibble(column = feat, feature_set = sub("__.*", "", feat))
+    bad <- setdiff(feature_set, member$feature_set)
+    if (length(bad)) {
+      rlang::abort(c(paste0("`feature_set` not in `data`: ", paste(bad, collapse = ", ")),
+                     i = paste0("Available: ", paste(unique(member$feature_set), collapse = ", "))))
     }
-    if (!is.null(feature_set) && !is.null(cols)) {
-        rlang::abort("Give either `feature_set` or `cols`, not both.")
-    }
-    if (!is.null(cols)) {
-        bad <- setdiff(cols, feat)
-        if (length(bad)) {
-            rlang::abort(paste0(
-                "`cols` not among feature columns: ",
-                paste(bad, collapse = ", ")
-            ))
-        }
-        return(cols)
-    }
-    if (!is.null(feature_set)) {
-        info <- attr(data, "feature_info", exact = TRUE)
-        member <- if (!is.null(info)) {
-            unique(info[info$column %in% feat, c("column", "feature_set")])
-        } else {
-            tibble::tibble(column = feat, feature_set = sub("__.*", "", feat))
-        }
-        bad <- setdiff(feature_set, member$feature_set)
-        if (length(bad)) {
-            rlang::abort(c(
-                paste0(
-                    "`feature_set` not in `data`: ",
-                    paste(bad, collapse = ", ")
-                ),
-                i = paste0(
-                    "Available: ",
-                    paste(unique(member$feature_set), collapse = ", ")
-                )
-            ))
-        }
-        keep <- unique(member$column[member$feature_set %in% feature_set])
-        return(feat[feat %in% keep])
-    }
-    feat
+    keep <- unique(member$column[member$feature_set %in% feature_set])
+    return(feat[feat %in% keep])
+  }
+  feat
 }
 
 .sample_by_id <- function(df, id_col, max_bouts) {
-    ids <- as.character(df[[id_col]])
-    per <- split(seq_len(nrow(df)), ids)
-    cap <- max(1, floor(max_bouts / length(per)))
-    rows <- unlist(lapply(per, function(r) {
-        if (length(r) > cap) sample(r, cap) else r
-    }))
-    df[sort(rows), ]
+  ids <- as.character(df[[id_col]])
+  per <- split(seq_len(nrow(df)), ids)
+  cap <- max(1, floor(max_bouts / length(per)))
+  rows <- unlist(lapply(per, function(r) if (length(r) > cap) sample(r, cap) else r))
+  df[sort(rows), ]
 }
 
 .quiet <- function(expr) {
-    out <- NULL
-    utils::capture.output(out <- suppressWarnings(suppressMessages(expr)))
-    out
+  out <- NULL
+  utils::capture.output(out <- suppressWarnings(suppressMessages(expr)))
+  out
 }
 
 .screen_summary <- function(scores, red, feat, unusable, data) {
-    parts <- strsplit(feat, "__", fixed = TRUE)
-    base <- tibble::tibble(
-        feature = feat,
-        family = vapply(parts, `[`, character(1), 1),
-        stream = vapply(parts, `[`, character(1), 2),
-        name = vapply(parts, `[`, character(1), 3)
-    )
-    info <- attr(data, "feature_info", exact = TRUE)
-    if (!is.null(info)) {
-        sets <- info |>
-            dplyr::summarise(
-                feature_sets = paste(
-                    unique(.data$feature_set),
-                    collapse = ", "
-                ),
-                .by = "column"
-            )
-        base$feature_sets <- sets$feature_sets[match(base$feature, sets$column)]
-    }
-    base$usable <- !base$feature %in% unusable
-    base <- dplyr::left_join(
-        base,
-        red[c(
-            "feature",
-            "group",
-            "group_size",
-            "is_representative",
-            "representative"
-        )],
-        by = "feature"
-    )
+  parts <- strsplit(feat, "__", fixed = TRUE)
+  base <- tibble::tibble(feature = feat,
+                         family  = vapply(parts, `[`, character(1), 1),
+                         stream  = vapply(parts, `[`, character(1), 2),
+                         name    = vapply(parts, `[`, character(1), 3))
+  info <- attr(data, "feature_info", exact = TRUE)
+  if (!is.null(info)) {
+    sets <- info |> dplyr::summarise(feature_sets = paste(unique(.data$feature_set), collapse = ", "), .by = "column")
+    base$feature_sets <- sets$feature_sets[match(base$feature, sets$column)]
+  }
+  base$usable <- !base$feature %in% unusable
+  base <- dplyr::left_join(base, red[c("feature", "group", "group_size", "is_representative", "representative")], by = "feature")
 
-    kfree <- scores[is.na(scores$k), ]
-    wide <- tidyr::pivot_wider(
-        kfree[c("feature", "criterion", "value")],
-        names_from = "criterion",
-        values_from = "value"
-    )
-    base <- dplyr::left_join(base, wide, by = "feature")
+  kfree <- scores[is.na(scores$k), ]
+  wide  <- tidyr::pivot_wider(kfree[c("feature", "criterion", "value")], names_from = "criterion", values_from = "value")
+  base  <- dplyr::left_join(base, wide, by = "feature")
 
-    kdep <- scores[!is.na(scores$k), ]
-    if (nrow(kdep)) {
-        kd <- kdep |>
-            dplyr::summarise(
-                sparse_weight_median = if (
-                    any(.data$criterion == "sparse_weight")
-                ) {
-                    stats::median(
-                        .data$value[.data$criterion == "sparse_weight"],
-                        na.rm = TRUE
-                    )
-                } else {
-                    NA_real_
-                },
-                sparse_selected_prop = if (
-                    any(.data$criterion == "sparse_weight")
-                ) {
-                    mean(
-                        .data$value[.data$criterion == "sparse_weight"] > 0,
-                        na.rm = TRUE
-                    )
-                } else {
-                    NA_real_
-                },
-                stability_median = if (any(.data$criterion == "stability")) {
-                    stats::median(
-                        .data$value[.data$criterion == "stability"],
-                        na.rm = TRUE
-                    )
-                } else {
-                    NA_real_
-                },
-                stability_min = if (any(.data$criterion == "stability")) {
-                    suppressWarnings(min(
-                        .data$value[.data$criterion == "stability"],
-                        na.rm = TRUE
-                    ))
-                } else {
-                    NA_real_
-                },
-                .by = "feature"
-            )
-        kd$stability_min[!is.finite(kd$stability_min)] <- NA
-        base <- dplyr::left_join(base, kd, by = "feature")
-    }
-    base
+  kdep <- scores[!is.na(scores$k), ]
+  if (nrow(kdep)) {
+    kd <- kdep |>
+      dplyr::summarise(
+        sparse_weight_median = if (any(.data$criterion == "sparse_weight")) stats::median(.data$value[.data$criterion == "sparse_weight"], na.rm = TRUE) else NA_real_,
+        sparse_selected_prop = if (any(.data$criterion == "sparse_weight")) mean(.data$value[.data$criterion == "sparse_weight"] > 0, na.rm = TRUE) else NA_real_,
+        stability_median     = if (any(.data$criterion == "stability")) stats::median(.data$value[.data$criterion == "stability"], na.rm = TRUE) else NA_real_,
+        stability_min        = if (any(.data$criterion == "stability")) suppressWarnings(min(.data$value[.data$criterion == "stability"], na.rm = TRUE)) else NA_real_,
+        .by = "feature")
+    kd$stability_min[!is.finite(kd$stability_min)] <- NA
+    base <- dplyr::left_join(base, kd, by = "feature")
+  }
+  base
 }
 
 #' @export
 print.feature_screen <- function(x, ...) {
-    s <- x$settings
-    cat(
-        "<feature_screen>",
-        nrow(x$summary),
-        "features,",
-        format(s$n_bouts, big.mark = ","),
-        "bouts,",
-        s$n_individuals,
-        "individuals\n"
-    )
-    cat(
-        "  Redundancy groups (|rho| >=",
-        s$cor_threshold,
-        "):",
-        length(unique(stats::na.omit(x$groups$group))),
-        "\n"
-    )
-    cat(
-        "  K tested:",
-        paste(range(s$k), collapse = "-"),
-        " | labelled scores:",
-        if (is.na(s$n_labels)) "no" else paste(s$n_labels, "behaviours"),
-        "\n"
-    )
-    if (!is.null(x$stability)) {
-        near <- x$stability$k[x$stability$near_max %in% TRUE]
-        cat(
-            "  Stable K (within",
-            s$stable_tol,
-            "of max stability):",
-            paste(near, collapse = ", "),
-            "-> largest stable K =",
-            max(near),
-            "\n"
-        )
-    }
-    if (!is.null(x$cluster_agreement)) {
-        ca <- x$cluster_agreement
-        cat(
-            "  Agreement of k-means clusters with labels (ARI): best at K =",
-            ca$k[which.max(ca$ari_labels)],
-            paste0("(", round(max(ca$ari_labels, na.rm = TRUE), 2), ")"),
-            "\n"
-        )
-    }
-    if (!is.null(x$sparse) && nrow(x$sparse)) {
-        cat(
-            "  Sparse k-means: L1 bound",
-            round(s$sparse_wbound, 2),
-            paste0("(", s$sparse_rule, ");"),
-            "features kept per K:",
-            paste(range(x$sparse$n_selected), collapse = "-"),
-            "of",
-            x$sparse$n_features[1],
-            "\n"
-        )
-    }
-    cat(
-        "  Tables: $summary, $scores, $pairs, $groups, $stability, $sparse, $clusters\n"
-    )
-    cat("  plot(x, 'stability' | 'pairs' | 'redundancy' | 'clusters')\n")
-    invisible(x)
+  s <- x$settings
+  cat("<feature_screen>", nrow(x$summary), "features,", format(s$n_bouts, big.mark = ","), "bouts,",
+      s$n_individuals, "individuals\n")
+  cat("  Redundancy groups (|rho| >=", s$cor_threshold, "):", length(unique(stats::na.omit(x$groups$group))), "\n")
+  cat("  K tested:", paste(range(s$k), collapse = "-"), " | labelled scores:",
+      if (is.na(s$n_labels)) "no" else paste(s$n_labels, "behaviours"), "\n")
+  if (!is.null(x$stability)) {
+    near <- x$stability$k[x$stability$near_max %in% TRUE]
+    cat("  Stable K (within", s$stable_tol, "of max stability):", paste(near, collapse = ", "),
+        "-> largest stable K =", max(near), "\n")
+  }
+  if (!is.null(x$cluster_agreement)) {
+    ca <- x$cluster_agreement
+    cat("  Agreement of k-means clusters with labels (ARI): best at K =", ca$k[which.max(ca$ari_labels)],
+        paste0("(", round(max(ca$ari_labels, na.rm = TRUE), 2), ")"), "\n")
+  }
+  if (!is.null(x$sparse) && nrow(x$sparse)) {
+    cat("  Sparse k-means: L1 bound", round(s$sparse_wbound, 2), paste0("(", s$sparse_rule, ");"),
+        "features kept per K:", paste(range(x$sparse$n_selected), collapse = "-"), "of", x$sparse$n_features[1], "\n")
+  }
+  cat("  Tables: $summary, $scores, $pairs, $groups, $stability, $sparse, $clusters\n")
+  cat("  plot(x, 'stability' | 'pairs' | 'redundancy' | 'clusters')\n")
+  invisible(x)
 }
 
 #' Plot a feature_screen
@@ -5260,272 +5095,419 @@ print.feature_screen <- function(x, ...) {
 #' @param k    For "clusters": the K to show. Default: the largest stable K
 #'             (or the number of labels if stability was not computed).
 #' @param ...  Unused.
-plot.feature_screen <- function(
-    x,
-    type = c("stability", "pairs", "redundancy", "clusters"),
-    top = 25,
-    reps_only = TRUE,
-    k = NULL,
-    ...
-) {
-    type <- match.arg(type)
-    th <- ggplot2::theme_bw() +
-        ggplot2::theme(panel.grid.minor = ggplot2::element_blank())
-    if (type == "stability") {
-        if (is.null(x$stability)) {
-            rlang::abort("No stability results (fewer than 2 individuals).")
-        }
-        st <- x$stability
-        top <- max(st$stability, na.rm = TRUE)
-        has_lab <- "ari_labels" %in% names(st)
-        long <- tibble::tibble(
-            k = st$k,
-            value = st$stability,
-            sd = st$sd,
-            what = "Stability across individuals (label-free)"
-        )
-        if (has_lab) {
-            long <- dplyr::bind_rows(
-                long,
-                tibble::tibble(
-                    k = st$k,
-                    value = st$ari_labels,
-                    sd = NA_real_,
-                    what = "Agreement with labels (uses labels)"
-                )
-            )
-        }
-        long$what <- factor(long$what, levels = unique(long$what))
-        p <- ggplot2::ggplot(
-            long,
-            ggplot2::aes(
-                .data$k,
-                .data$value,
-                colour = .data$what,
-                linetype = .data$what
-            )
-        ) +
-            ggplot2::annotate(
-                "rect",
-                xmin = -Inf,
-                xmax = Inf,
-                ymin = top - x$settings$stable_tol,
-                ymax = top,
-                fill = "#0072B2",
-                alpha = 0.08
-            ) +
-            ggplot2::geom_errorbar(
-                data = long[!is.na(long$sd), ],
-                ggplot2::aes(
-                    ymin = .data$value - .data$sd,
-                    ymax = .data$value + .data$sd
-                ),
-                width = 0.15,
-                colour = "grey60",
-                linetype = "solid"
-            ) +
-            ggplot2::geom_line() +
-            ggplot2::geom_point(size = 2) +
-            ggplot2::scale_colour_manual(
-                values = c("#0072B2", "#D55E00"),
-                name = NULL
-            ) +
-            ggplot2::scale_linetype_manual(
-                values = c("solid", "dashed"),
-                name = NULL
-            ) +
-            ggplot2::scale_x_continuous(breaks = x$settings$k) +
-            ggplot2::labs(
-                x = "Number of clusters (K)",
-                y = "Adjusted Rand index",
-                title = "Which numbers of clusters reproduce across individuals?",
-                subtitle = paste0(
-                    "Mean +/- sd over individual folds. Shaded band: within ",
-                    x$settings$stable_tol,
-                    " of the maximum stability.\nRead the largest K inside the band, not the peak."
-                )
-            ) +
-            th +
-            ggplot2::theme(legend.position = "bottom")
-        if (!is.na(x$settings$n_labels)) {
-            p <- p +
-                ggplot2::geom_vline(
-                    xintercept = x$settings$n_labels,
-                    linetype = "dotted"
-                ) +
-                ggplot2::annotate(
-                    "text",
-                    x = x$settings$n_labels,
-                    y = max(long$value, na.rm = TRUE),
-                    label = " labelled behaviours",
-                    hjust = 0,
-                    vjust = 1,
-                    size = 3.2
-                )
-        }
-        return(p)
+plot.feature_screen <- function(x, type = c("stability", "pairs", "redundancy", "clusters"), top = 25,
+                                reps_only = TRUE, k = NULL, ...) {
+  type <- match.arg(type)
+  th <- ggplot2::theme_bw() + ggplot2::theme(panel.grid.minor = ggplot2::element_blank())
+  if (type == "stability") {
+    if (is.null(x$stability)) rlang::abort("No stability results (fewer than 2 individuals).")
+    st  <- x$stability
+    top <- max(st$stability, na.rm = TRUE)
+    has_lab <- "ari_labels" %in% names(st)
+    long <- tibble::tibble(k = st$k, value = st$stability, sd = st$sd,
+                           what = "Stability across individuals (label-free)")
+    if (has_lab) long <- dplyr::bind_rows(long, tibble::tibble(k = st$k, value = st$ari_labels, sd = NA_real_,
+                                                               what = "Agreement with labels (uses labels)"))
+    long$what <- factor(long$what, levels = unique(long$what))
+    p <- ggplot2::ggplot(long, ggplot2::aes(.data$k, .data$value, colour = .data$what, linetype = .data$what)) +
+      ggplot2::annotate("rect", xmin = -Inf, xmax = Inf, ymin = top - x$settings$stable_tol, ymax = top,
+                        fill = "#0072B2", alpha = 0.08) +
+      ggplot2::geom_errorbar(data = long[!is.na(long$sd), ],
+                             ggplot2::aes(ymin = .data$value - .data$sd, ymax = .data$value + .data$sd),
+                             width = 0.15, colour = "grey60", linetype = "solid") +
+      ggplot2::geom_line() + ggplot2::geom_point(size = 2) +
+      ggplot2::scale_colour_manual(values = c("#0072B2", "#D55E00"), name = NULL) +
+      ggplot2::scale_linetype_manual(values = c("solid", "dashed"), name = NULL) +
+      ggplot2::scale_x_continuous(breaks = x$settings$k) +
+      ggplot2::labs(x = "Number of clusters (K)", y = "Adjusted Rand index",
+                    title = "Which numbers of clusters reproduce across individuals?",
+                    subtitle = paste0("Mean +/- sd over individual folds. Shaded band: within ", x$settings$stable_tol,
+                                      " of the maximum stability.\nRead the largest K inside the band, not the peak.")) +
+      th + ggplot2::theme(legend.position = "bottom")
+    if (!is.na(x$settings$n_labels)) {
+      p <- p + ggplot2::geom_vline(xintercept = x$settings$n_labels, linetype = "dotted") +
+        ggplot2::annotate("text", x = x$settings$n_labels, y = max(long$value, na.rm = TRUE),
+                          label = " labelled behaviours", hjust = 0, vjust = 1, size = 3.2)
     }
-    if (type == "pairs") {
-        if (is.null(x$pairs)) {
-            rlang::abort(
-                "No labelled results: `label_col` absent or too few labelled bouts."
-            )
-        }
-        cand <- x$summary |> dplyr::filter(!is.na(.data$pair_sep_median))
-        if (reps_only) {
-            cand <- dplyr::filter(cand, .data$is_representative %in% TRUE)
-        }
-        keep <- cand |>
-            dplyr::arrange(dplyr::desc(.data$pair_sep_median)) |>
-            utils::head(top)
-        lab <- if (reps_only) {
-            ifelse(
-                keep$group_size > 1,
-                paste0(keep$feature, " (+", keep$group_size - 1, ")"),
-                keep$feature
-            )
-        } else {
-            keep$feature
-        }
-        d <- x$pairs |>
-            dplyr::filter(.data$feature %in% keep$feature) |>
-            dplyr::mutate(
-                pair = paste(.data$label_a, "vs", .data$label_b),
-                feature = factor(
-                    lab[match(.data$feature, keep$feature)],
-                    levels = rev(lab)
-                )
-            )
-        sub <- paste0(
-            "Top ",
-            nrow(keep),
-            if (reps_only) " redundancy representatives" else " features",
-            " by median separability (0.5 = none, 1 = perfect)",
-            if (reps_only) {
-                "\n(+n) = number of other features with |rho| >= threshold that it stands for"
-            } else {
-                ""
-            }
-        )
-        return(
-            ggplot2::ggplot(
-                d,
-                ggplot2::aes(
-                    .data$pair,
-                    .data$feature,
-                    fill = .data$separability
-                )
-            ) +
-                ggplot2::geom_tile(colour = "white") +
-                ggplot2::scale_fill_viridis_c(
-                    limits = c(0.5, 1),
-                    name = "Separability"
-                ) +
-                ggplot2::labs(
-                    x = NULL,
-                    y = NULL,
-                    title = "Which features separate which behaviours?",
-                    subtitle = sub
-                ) +
-                th +
-                ggplot2::theme(
-                    axis.text.x = ggplot2::element_text(angle = 45, hjust = 1)
-                )
-        )
+    return(p)
+  }
+  if (type == "pairs") {
+    if (is.null(x$pairs)) rlang::abort("No labelled results: `label_col` absent or too few labelled bouts.")
+    cand <- x$summary |> dplyr::filter(!is.na(.data$pair_sep_median))
+    if (reps_only) cand <- dplyr::filter(cand, .data$is_representative %in% TRUE)
+    keep <- cand |> dplyr::arrange(dplyr::desc(.data$pair_sep_median)) |> utils::head(top)
+    lab <- if (reps_only) ifelse(keep$group_size > 1, paste0(keep$feature, " (+", keep$group_size - 1, ")"), keep$feature) else keep$feature
+    d <- x$pairs |> dplyr::filter(.data$feature %in% keep$feature) |>
+      dplyr::mutate(pair = paste(.data$label_a, "vs", .data$label_b),
+                    feature = factor(lab[match(.data$feature, keep$feature)], levels = rev(lab)))
+    sub <- paste0("Top ", nrow(keep), if (reps_only) " redundancy representatives" else " features",
+                  " by median separability (0.5 = none, 1 = perfect)",
+                  if (reps_only) "\n(+n) = number of other features with |rho| >= threshold that it stands for" else "")
+    return(ggplot2::ggplot(d, ggplot2::aes(.data$pair, .data$feature, fill = .data$separability)) +
+             ggplot2::geom_tile(colour = "white") +
+             ggplot2::scale_fill_viridis_c(limits = c(0.5, 1), name = "Separability") +
+             ggplot2::labs(x = NULL, y = NULL, title = "Which features separate which behaviours?", subtitle = sub) +
+             th + ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 45, hjust = 1)))
+  }
+  if (type == "clusters") {
+    if (is.null(x$clusters)) rlang::abort("No cluster x label table (needs labels).")
+    if (is.null(k)) {
+      k <- if (!is.null(x$stability)) max(x$stability$k[x$stability$near_max %in% TRUE]) else x$settings$n_labels
     }
-    if (type == "clusters") {
-        if (is.null(x$clusters)) {
-            rlang::abort("No cluster x label table (needs labels).")
-        }
-        if (is.null(k)) {
-            k <- if (!is.null(x$stability)) {
-                max(x$stability$k[x$stability$near_max %in% TRUE])
-            } else {
-                x$settings$n_labels
-            }
-        }
-        if (!k %in% x$clusters$k) {
-            rlang::abort(paste0("K = ", k, " was not tested."))
-        }
-        d <- x$clusters |>
-            dplyr::filter(.data$k == !!k) |>
-            dplyr::mutate(share = .data$n / sum(.data$n), .by = "label")
-        # order clusters by the label they hold most of, so the diagonal reads well
-        lab_order <- sort(unique(d$label))
-        dom <- d |>
-            dplyr::slice_max(
-                .data$share,
-                n = 1,
-                with_ties = FALSE,
-                by = "cluster"
-            )
-        cl_order <- dom$cluster[order(match(dom$label, lab_order), -dom$share)]
-        d$cluster <- factor(d$cluster, levels = cl_order)
-        d$label <- factor(d$label, levels = rev(lab_order))
-        ari <- if (!is.null(x$cluster_agreement)) {
-            x$cluster_agreement$ari_labels[x$cluster_agreement$k == k]
-        } else {
-            NA
-        }
-        return(
-            ggplot2::ggplot(
-                d,
-                ggplot2::aes(.data$cluster, .data$label, fill = .data$share)
-            ) +
-                ggplot2::geom_tile(colour = "white") +
-                ggplot2::geom_text(
-                    ggplot2::aes(label = .data$n, colour = .data$share > 0.5),
-                    size = 3,
-                    show.legend = FALSE
-                ) +
-                ggplot2::scale_colour_manual(
-                    values = c(`TRUE` = "black", `FALSE` = "white")
-                ) +
-                ggplot2::scale_fill_viridis_c(
-                    limits = c(0, 1),
-                    name = "Share of\nbehaviour"
-                ) +
-                ggplot2::labs(
-                    x = "k-means cluster",
-                    y = NULL,
-                    title = "Which behaviours end up in the same cluster?",
-                    subtitle = paste0(
-                        "k-means on all redundancy representatives, K = ",
-                        k,
-                        if (!is.na(ari)) {
-                            paste0(" (ARI with labels = ", round(ari, 2), ")")
-                        } else {
-                            ""
-                        },
-                        ".\nNumbers = bouts; colour = share of each behaviour's bouts (rows sum to 1)."
-                    )
-                ) +
-                th
-        )
+    if (!k %in% x$clusters$k) rlang::abort(paste0("K = ", k, " was not tested."))
+    d <- x$clusters |> dplyr::filter(.data$k == !!k) |>
+      dplyr::mutate(share = .data$n / sum(.data$n), .by = "label")
+    # order clusters by the label they hold most of, so the diagonal reads well
+    lab_order <- sort(unique(d$label))
+    dom <- d |> dplyr::slice_max(.data$share, n = 1, with_ties = FALSE, by = "cluster")
+    cl_order <- dom$cluster[order(match(dom$label, lab_order), -dom$share)]
+    d$cluster <- factor(d$cluster, levels = cl_order)
+    d$label <- factor(d$label, levels = rev(lab_order))
+    ari <- if (!is.null(x$cluster_agreement)) x$cluster_agreement$ari_labels[x$cluster_agreement$k == k] else NA
+    return(ggplot2::ggplot(d, ggplot2::aes(.data$cluster, .data$label, fill = .data$share)) +
+             ggplot2::geom_tile(colour = "white") +
+             ggplot2::geom_text(ggplot2::aes(label = .data$n, colour = .data$share > 0.5), size = 3, show.legend = FALSE) +
+             ggplot2::scale_colour_manual(values = c(`TRUE` = "black", `FALSE` = "white")) +
+             ggplot2::scale_fill_viridis_c(limits = c(0, 1), name = "Share of\nbehaviour") +
+             ggplot2::labs(x = "k-means cluster", y = NULL,
+                           title = "Which behaviours end up in the same cluster?",
+                           subtitle = paste0("k-means on all redundancy representatives, K = ", k,
+                                             if (!is.na(ari)) paste0(" (ARI with labels = ", round(ari, 2), ")") else "",
+                                             ".\nNumbers = bouts; colour = share of each behaviour's bouts (rows sum to 1).")) + th)
+  }
+  g <- x$groups |> dplyr::filter(.data$group_size > 1) |>
+    dplyr::distinct(.data$group, .data$group_size, .data$representative)
+  if (!nrow(g)) rlang::abort("No redundant features at this threshold.")
+  ggplot2::ggplot(g, ggplot2::aes(stats::reorder(.data$representative, .data$group_size), .data$group_size)) +
+    ggplot2::geom_col(fill = "grey40") + ggplot2::coord_flip() +
+    ggplot2::labs(x = "Group representative", y = "Features in group",
+                  title = paste0("Redundant feature groups (|Spearman rho| >= ", x$settings$cor_threshold, ")")) + th
+}
+
+# =============================================================================
+# Join clusters back onto the data
+# =============================================================================
+
+#' Add the k-means clusters from screen_features() to a tsibble or feature table
+#'
+#' Joins the cluster of every bout at one K (from `scr$assignments`) onto
+#' `data`, so it can be used like any label column, e.g. in plot_signal()
+#' (`label_col = "cluster_k5"` or `shade_by = "cluster_k5"`).
+#'
+#' @param data A tsibble (one row per sample) or the calc_features() table
+#'             (one row per bout).
+#' @param scr  A feature_screen from screen_features().
+#' @param k    The number of clusters. Default: the largest stable K.
+#' @param name Name of the new column. Default "cluster_k<k>".
+#' @param by   Columns identifying a bout. Default: the tsibble's key columns
+#'             (e.g. id, bout); give it explicitly for a plain table.
+#' @return `data` with one extra factor column (levels "1".."k"); bouts that
+#'   were not screened (e.g. dropped by max_bouts) get NA.
+#' @examples
+#' vult_cl <- add_clusters(vultures_tsbl, scr_vf, k = 5)
+#' plot_signal(vult_cl, c(acc_x, acc_y, acc_z), mode = "behaviours",
+#'             id = "202385", shade_by = "cluster_k5", fs = 20)
+add_clusters <- function(data, scr, k = NULL, name = NULL, by = NULL) {
+  if (!inherits(scr, "feature_screen")) rlang::abort("`scr` must be the output of screen_features().")
+  a <- scr$assignments
+  if (is.null(a)) rlang::abort("`scr` has no $assignments: rerun screen_features() with the current version.")
+  if (is.null(k)) {
+    if (is.null(scr$stability)) rlang::abort("No stability results to pick K from; give `k`.")
+    k <- max(scr$stability$k[scr$stability$near_max %in% TRUE])
+    rlang::inform(paste0("Using the largest stable K = ", k, "."))
+  }
+  kc <- paste0("k", k)
+  if (!kc %in% names(a)) rlang::abort(paste0("K = ", k, " was not tested (K tested: ",
+                                             paste(range(scr$settings$k), collapse = "-"), ")."))
+  name <- name %||% paste0("cluster_k", k)
+  if (name %in% names(data)) rlang::abort(paste0("`data` already has a column `", name, "`; choose another `name`."))
+  if (is.null(by)) {
+    if (!tsibble::is_tsibble(data)) rlang::abort("`data` is not a tsibble: give the bout columns in `by`, e.g. by = c(\"id\", \"bout\").")
+    by <- tsibble::key_vars(data)
+  }
+  miss <- setdiff(by, names(a))
+  if (length(miss)) {
+    rlang::abort(c(paste0("`scr$assignments` lacks column(s) ", paste(miss, collapse = ", "), "."),
+                   i = "Rerun screen_features() with the current version, on a table that keeps them."))
+  }
+  miss <- setdiff(by, names(data))
+  if (length(miss)) rlang::abort(paste0("`data` lacks column(s) ", paste(miss, collapse = ", "), "."))
+
+  lut <- a[c(by, kc)]
+  # match each join column's type to `data` (factor / character / numeric)
+  for (b in by) {
+    v <- data[[b]]
+    lut[[b]] <- if (is.factor(v)) factor(as.character(lut[[b]]), levels = levels(v))
+                else if (is.character(v)) as.character(lut[[b]])
+                else if (is.numeric(v)) as.numeric(as.character(lut[[b]]))
+                else lut[[b]]
+  }
+  if (anyDuplicated(lut[by])) rlang::abort("`by` does not identify single bouts in the screened data.")
+  lut[[name]] <- factor(lut[[kc]], levels = seq_len(k))
+  lut[[kc]] <- NULL
+  out <- dplyr::left_join(data, lut, by = by)
+  n_bouts <- nrow(dplyr::distinct(tibble::as_tibble(out)[by]))
+  n_na <- nrow(dplyr::distinct(tibble::as_tibble(out)[is.na(out[[name]]), by]))
+  rlang::inform(paste0("Added `", name, "` (K = ", k, "): ", format(n_bouts - n_na, big.mark = ","), " of ",
+                       format(n_bouts, big.mark = ","), " bouts have a cluster",
+                       if (n_na) " (the rest were not screened, e.g. max_bouts, and are NA)." else "."))
+  out
+}
+
+`%||%` <- function(a, b) if (is.null(a)) b else a
+
+# =============================================================================
+# Look at feature distributions (to check the multimodality scores by eye)
+# =============================================================================
+
+#' Histograms of features, annotated with their screening scores
+#'
+#' One panel per feature: histogram (optionally stacked by a column such as
+#' the behaviour label or a cluster), a density curve, and in the panel title
+#' the multimodality scores from screen_features(). Use it to see what a
+#' dip_stat / dip_p actually looks like, and where the dip test and your eye
+#' disagree.
+#'
+#' Reading the dip test: dip_stat (0 to 0.25) is how far the distribution is
+#' from the closest single-peaked one; dip_p < 0.05 is evidence of more than
+#' one peak. With thousands of bouts dip_p is tiny for barely visible bumps,
+#' so look at dip_stat too: below ~0.01 is a small bump, above ~0.02-0.03
+#' usually shows as separate peaks.
+#'
+#' @param data     calc_features() output (one row per bout).
+#' @param features Feature column names. If NULL, the `top` features by `by`
+#'                 from `scr$summary` (needs `scr`).
+#' @param scr      Optional feature_screen: adds its scores to the panel titles
+#'                 and its settings (jitter_ties, log_skewed, ...) to
+#'                 scale = "tested". Without it, dip_stat / dip_p are computed
+#'                 here on the plotted values.
+#' @param top,by   With features = NULL: how many features, ranked by which
+#'                 `scr$summary` column (dip_p and laplacian ascending, others
+#'                 descending). Representatives only.
+#' @param fill_by  Optional column to stack the bars by: "label", "attachment",
+#'                 a cluster from add_clusters(), ...
+#' @param by_id    One panel per individual for ONE feature, each titled with
+#'                 that individual's own dip p-value (* = multimodal at 0.05):
+#'                 checks within_id_multimodal by eye. Only individuals with at
+#'                 least `min_bouts` bouts.
+#' @param ids      Optional individual(s) to show (values of `id_col`). With
+#'                 by_id = TRUE: one panel for each of these individuals (shown
+#'                 even if below `min_bouts`). With by_id = FALSE: the
+#'                 distribution pooled over just these individuals (the screen's
+#'                 scores in the titles still refer to all bouts, so the titles
+#'                 then show dip values computed on the plotted bouts).
+#' @param scale    "raw" (default); "log" (log10 x axis; non-positive values
+#'                 dropped); "tested" (the values the dip test saw: dithered
+#'                 ties, and log scale where log_skewed applied).
+#' @param gmm      Overlay the Gaussian mixture components (number chosen by
+#'                 ICL, as screen_features(); fitted on the plotted values).
+#' @param bins     Histogram bins.
+#' @param id_col   Individual column (for by_id).
+#' @param min_bouts Minimum bouts for an individual's panel (default: the
+#'                 screen's min_bouts_id, else 30).
+#' @param seed     Seed for the dithering in scale = "tested".
+#' @return A ggplot.
+#' @examples
+#' plot_feature_dist(vulture_features, c("stat__acc_z__sd", "freq__acc_z__entropy"),
+#'                   scr = scr_vf, fill_by = "label")
+#' plot_feature_dist(vulture_features, scr = scr_vf, top = 6, by = "dip_stat")
+#' plot_feature_dist(vulture_features, "stat__acc_y__mean", scr = scr_vf, by_id = TRUE)
+#' plot_feature_dist(vulture_features, "stat__acc_y__mean", scr = scr_vf, by_id = TRUE,
+#'                   ids = c("202373", "202385", "3"), fill_by = "label")
+#' plot_feature_dist(vulture_features, "stat__acc_y__mean", ids = "202373", fill_by = "label")
+#' # where the test and the eye may disagree: "significant" but tiny dips
+#' odd <- scr_vf$summary |>
+#'   dplyr::filter(is_representative, dip_p < 0.01, dip_stat < 0.01) |>
+#'   dplyr::pull(feature)
+#' plot_feature_dist(vulture_features, head(odd, 6), scr = scr_vf, gmm = TRUE)
+plot_feature_dist <- function(data, features = NULL, scr = NULL, top = 6, by = "dip_stat",
+                              fill_by = NULL, by_id = FALSE, ids = NULL,
+                              scale = c("raw", "log", "tested"), gmm = FALSE,
+                              bins = 60, id_col = "id", min_bouts = NULL, seed = 1) {
+  scale <- match.arg(scale)
+  if (!is.data.frame(data)) rlang::abort("`data` must be the calc_features() output.")
+  if (!is.null(scr) && !inherits(scr, "feature_screen")) rlang::abort("`scr` must come from screen_features().")
+  sm <- if (is.null(scr)) NULL else scr$summary
+
+  # ---- which features --------------------------------------------------------
+  if (is.null(features)) {
+    if (is.null(sm)) rlang::abort("Give `features`, or `scr` so the `top` features by `by` can be picked.")
+    if (!by %in% names(sm) || !is.numeric(sm[[by]])) {
+      rlang::abort(paste0("`by` must be a numeric column of scr$summary, e.g. \"dip_stat\", \"dip_p\", \"pair_sep_median\"."))
     }
-    g <- x$groups |>
-        dplyr::filter(.data$group_size > 1) |>
-        dplyr::distinct(.data$group, .data$group_size, .data$representative)
-    if (!nrow(g)) {
-        rlang::abort("No redundant features at this threshold.")
+    cand <- sm[sm$is_representative %in% TRUE & !is.na(sm[[by]]), ]
+    asc <- by %in% c("dip_p", "laplacian")
+    cand <- cand[order(if (asc) cand[[by]] else -cand[[by]]), ]
+    features <- utils::head(cand$feature, top)
+    rlang::inform(paste0("Top ", length(features), " representatives by ", by,
+                         if (asc) " (lowest first)" else " (highest first)", "."))
+  }
+  miss <- setdiff(features, names(data))
+  if (length(miss)) rlang::abort(paste0("Not in `data`: ", paste(miss, collapse = ", ")))
+  if (by_id && length(features) != 1) rlang::abort("`by_id = TRUE` shows one feature at a time; give a single feature.")
+  if (by_id && !id_col %in% names(data)) rlang::abort(paste0("No `", id_col, "` column for by_id; set `id_col`."))
+  if (!is.null(fill_by) && !fill_by %in% names(data)) rlang::abort(paste0("No column `", fill_by, "` to fill by."))
+  if (!is.null(ids)) {
+    if (!id_col %in% names(data)) rlang::abort(paste0("No `", id_col, "` column to pick `ids` from; set `id_col`."))
+    ids <- as.character(ids)
+    present <- unique(as.character(data[[id_col]]))
+    gone <- setdiff(ids, present)
+    if (length(gone)) {
+      if (length(gone) == length(ids)) rlang::abort(paste0("None of `ids` found in `", id_col, "`: ", paste(gone, collapse = ", ")))
+      rlang::inform(paste0("Not found in `", id_col, "`, skipped: ", paste(gone, collapse = ", ")))
     }
-    ggplot2::ggplot(
-        g,
-        ggplot2::aes(
-            stats::reorder(.data$representative, .data$group_size),
-            .data$group_size
-        )
-    ) +
-        ggplot2::geom_col(fill = "grey40") +
-        ggplot2::coord_flip() +
-        ggplot2::labs(
-            x = "Group representative",
-            y = "Features in group",
-            title = paste0(
-                "Redundant feature groups (|Spearman rho| >= ",
-                x$settings$cor_threshold,
-                ")"
-            )
-        ) +
-        th
+    data <- data[as.character(data[[id_col]]) %in% ids, , drop = FALSE]
+    # pooled over a subset: the screen's scores describe all bouts, not these
+    if (!by_id) sm <- NULL
+  }
+
+  # ---- long table of the values to plot -------------------------------------
+  st <- if (is.null(scr)) list() else scr$settings
+  if (!is.null(seed)) set.seed(seed)
+  rows <- lapply(features, function(f) {
+    v <- as.numeric(data[[f]])
+    g <- if (is.null(fill_by)) NA else as.character(data[[fill_by]])
+    idv <- if (by_id) as.character(data[[id_col]]) else NA
+    ok <- !is.na(v)
+    if (scale == "log") {
+      pos <- ok & v > 0
+      if (any(ok & !pos)) rlang::inform(paste0(f, ": ", sum(ok & !pos), " non-positive value(s) dropped for the log axis."))
+      ok <- pos
+    }
+    v <- v[ok]; g <- g[ok]; idv <- idv[ok]
+    logged <- FALSE
+    if (scale == "tested") {
+      tv <- .modality_values(v, isTRUE(st$log_skewed), st$jitter_ties %||% TRUE, 1)
+      logged <- isTRUE(attr(tv, "logged"))
+      v <- as.numeric(tv)
+    }
+    tibble::tibble(feature = f, value = v, fill = g, id = idv, logged = logged)
+  })
+  d <- dplyr::bind_rows(rows)
+  if (!nrow(d)) rlang::abort("No non-missing values to plot.")
+
+  # ---- panel titles ------------------------------------------------------------
+  fmt <- function(x, dg = 3) ifelse(is.na(x), "NA", sprintf("%.*g", dg, x))
+  # "= 0.03" or "< 0.001"
+  fmt_p <- function(x) ifelse(is.na(x), "= NA", ifelse(x < 0.001, "< 0.001", paste0("= ", sprintf("%.2g", x))))
+  dip_here <- function(v) {
+    if (length(unique(v)) < 4) return(c(NA_real_, NA_real_))
+    t <- suppressWarnings(diptest::dip.test(v)); c(unname(t$statistic), t$p.value)
+  }
+  if (by_id) {
+    mb <- min_bouts %||% st$min_bouts_id %||% 30
+    nid <- table(d$id)
+    keep <- if (is.null(ids)) names(nid)[nid >= mb] else names(nid)
+    if (!length(keep)) rlang::abort(paste0("No individual has >= ", mb, " bouts; lower `min_bouts`."))
+    if (length(keep) < length(nid)) rlang::inform(paste0(length(nid) - length(keep), " individual(s) with < ", mb, " bouts not shown."))
+    d <- d[d$id %in% keep, ]
+    # the within-individual test in screen_features() uses dithered values
+    pv <- vapply(split(d$value, d$id), function(v) {
+      dip_here(if (scale == "tested") v else as.numeric(.modality_values(v, FALSE, TRUE, 1)))[2]
+    }, numeric(1))
+    lab <- paste0(names(pv), "  (n = ", as.integer(nid[names(pv)]), ")\ndip p ", fmt_p(pv), ifelse(!is.na(pv) & pv < 0.05, " *", ""))
+    lev <- if (is.null(ids)) lab[order(-as.integer(nid[names(pv)]))] else lab[match(intersect(ids, names(pv)), names(pv))]
+    d$panel <- factor(lab[match(d$id, names(pv))], levels = lev)
+    s1 <- if (!is.null(sm)) sm[sm$feature == features, ] else NULL
+    ttl <- paste0(features, "  -  distribution within each individual")
+    sub <- paste0("* = multimodal within that individual (dip p < 0.05).",
+                  if (!is.null(s1) && nrow(s1)) paste0(" Screen: within_id_multimodal = ", fmt(s1$within_id_multimodal, 2), ".") else "")
+  } else {
+    lab <- vapply(features, function(f) {
+      s1 <- if (!is.null(sm)) sm[sm$feature == f, ] else NULL
+      if (!is.null(s1) && nrow(s1)) {
+        paste0(f, "\ndip = ", fmt(s1$dip_stat), " (p ", fmt_p(s1$dip_p), ")",
+               "  |  GMM ", fmt(s1$gmm_components, 1),
+               if (!is.null(s1$within_id_multimodal)) paste0("  |  within-ID ", fmt(s1$within_id_multimodal, 2)) else "")
+      } else {
+        dp <- dip_here(d$value[d$feature == f])
+        paste0(f, if (!is.null(ids)) paste0("  [", length(unique(data[[id_col]])), " individual(s)]") else "",
+               "\ndip = ", fmt(dp[1]), " (p ", fmt_p(dp[2]), ", computed here)")
+      }
+    }, character(1))
+    d$panel <- factor(lab[match(d$feature, features)], levels = lab)
+    ttl <- "Feature distributions"
+    sub <- paste0("dip: distance from single-peaked (0-0.25); p < 0.05 = more than one peak.",
+                  "\nWith thousands of bouts, check dip size, not just p.",
+                  if (!is.null(sm) && "gmm_components" %in% names(sm)) "\nGMM = mixture components chosen by ICL; within-ID = share of individuals multimodal on their own." else "")
+  }
+  if (scale == "tested") {
+    sub <- paste0(sub, "\nValues as the dip test saw them: tied values dithered",
+                  if (any(d$logged)) "; log scale for positive, right-skewed features" else "", ".")
+  }
+
+  # ---- plot ------------------------------------------------------------------
+  p <- ggplot2::ggplot(d, ggplot2::aes(.data$value))
+  if (is.null(fill_by)) {
+    p <- p + ggplot2::geom_histogram(bins = bins, fill = "grey70", colour = NA)
+  } else {
+    d$fill <- factor(d$fill)
+    nlev <- nlevels(d$fill)
+    p <- ggplot2::ggplot(d, ggplot2::aes(.data$value)) +
+      ggplot2::geom_histogram(ggplot2::aes(fill = .data$fill), bins = bins, colour = NA, position = "stack") +
+      (if (nlev <= 8) ggplot2::scale_fill_brewer(palette = "Dark2", name = fill_by, na.value = "grey80")
+       else ggplot2::scale_fill_viridis_d(name = fill_by, na.value = "grey80"))
+  }
+  # density scaled to counts per panel (bin width differs per panel)
+  dens <- dplyr::bind_rows(lapply(split(d, d$panel, drop = TRUE), function(x) {
+    v <- if (scale == "log") log10(x$value) else x$value
+    if (length(unique(v)) < 2) return(NULL)
+    bw <- diff(range(v)) / bins
+    de <- stats::density(v, n = 256, adjust = 0.6)
+    tibble::tibble(panel = x$panel[1], value = if (scale == "log") 10^de$x else de$x,
+                   y = de$y * length(v) * bw)
+  }))
+  if (nrow(dens)) {
+    p <- p + ggplot2::geom_line(data = dens, ggplot2::aes(.data$value, .data$y), linewidth = 0.6, colour = "black")
+  }
+  if (gmm) {
+    gmm_failed <- character()
+    comp <- dplyr::bind_rows(lapply(split(d, d$panel, drop = TRUE), function(x) {
+      v <- if (scale == "log") log10(x$value) else x$value
+      G <- NULL
+      if (!by_id && !is.null(sm)) G <- sm$gmm_components[sm$feature == x$feature[1]]
+      # tied values (integer lags, FFT bins) make mixture fits degenerate: fit on
+      # dithered values, as screen_features() does
+      vf <- as.numeric(.modality_values(v, FALSE, TRUE, 1))
+      if (!length(G) || is.na(G)) G <- .gmm_components(vf)
+      if (is.na(G)) return(NULL)
+      fit <- tryCatch(.quiet({
+        b <- mclust::mclustBIC(vf, G = G, modelNames = "V", verbose = FALSE)
+        if (all(is.na(b))) NULL else mclust::summaryMclustBIC(b, vf, G = G, modelNames = "V")
+      }), error = function(e) NULL)
+      sig <- fit$parameters$variance$sigmasq
+      if (is.null(fit) || is.null(sig) || is.null(fit$parameters$mean)) {
+        gmm_failed <<- c(gmm_failed, as.character(x$feature[1]))
+        return(NULL)
+      }
+      G <- length(fit$parameters$mean)
+      pr <- fit$parameters$pro %||% 1; mu <- fit$parameters$mean
+      sdv <- sqrt(rep_len(sig, G))
+      bw <- diff(range(v)) / bins
+      xs <- seq(min(v), max(v), length.out = 256)
+      # a very narrow component can peak far above any bar: cap at the tallest bar
+      top_bar <- max(graphics::hist(v, breaks = seq(min(v), max(v) + 1e-9 * (1 + abs(max(v))), length.out = bins + 1), plot = FALSE)$counts)
+      dplyr::bind_rows(lapply(seq_len(G), function(j) tibble::tibble(
+        panel = x$panel[1], comp = paste0("component ", j),
+        value = if (scale == "log") 10^xs else xs,
+        y = pmin(pr[j] * stats::dnorm(xs, mu[j], sdv[j]) * length(v) * bw, 1.1 * top_bar))))
+    }))
+    if (nrow(comp)) {
+      p <- p + ggplot2::geom_line(data = comp, ggplot2::aes(.data$value, .data$y, group = .data$comp),
+                                  linetype = "dashed", colour = "#D55E00", linewidth = 0.5)
+      sub <- paste0(sub, "\nDashed: fitted mixture components.")
+    }
+    if (length(gmm_failed)) {
+      rlang::inform(paste0("No mixture fit for: ", paste(unique(gmm_failed), collapse = ", "),
+                           " (too few distinct values); histogram shown without components."))
+    }
+  }
+  if (scale == "log") p <- p + ggplot2::scale_x_log10()
+  p +
+    ggplot2::facet_wrap(~panel, scales = "free") +
+    ggplot2::labs(x = if (scale == "log") "value (log scale)" else "value", y = "bouts",
+                  title = ttl, subtitle = sub) +
+    ggplot2::theme_bw() +
+    ggplot2::theme(panel.grid.minor = ggplot2::element_blank(), legend.position = "bottom",
+                   strip.text = ggplot2::element_text(size = 8), plot.subtitle = ggplot2::element_text(size = 9))
 }
