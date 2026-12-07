@@ -5,8 +5,9 @@
 # prove that the stages fit together; the comparisons (stage A:
 # representations, stage B: algorithms) reuse exactly these calls in a loop.
 #
-# In:  01_tidy_data/features_vultures.rds, features_cats_unlab.rds (04_features.R)
-#      01_tidy_data/cats_unlab_tsbl.rds (02_import_cats.R; hidden labels)
+# In:  01_tidy_data/features_vultures.rds, features_cats_unlab.rds,
+#      features_turtles.rds (04_features.R)
+#      01_tidy_data/cats_unlab_tsbl.rds, turtles_tsbl.rds (hidden labels)
 # Out (<run> = RUN_NAME, so runs with different settings don't overwrite
 # each other):
 #      01_tidy_data/pipeline_<dataset>_<run>.rds  every stage's output
@@ -30,27 +31,38 @@ K_RANGE <- 1:12 # K = 1 lets the gap statistic say "one group"
 NORM <- "RobustSigmoid" # as screen_features(); try "zScore" too
 FEATURE_SETS <- c("nathan", "wavelet") # while developing; NULL = every feature
 N_FEATURES <- "stable" # "stable" = chosen by stability; or a number; Inf = all
-RELEVANCE <- "mcfs" # how features are ranked: "laplacian" or "mcfs" (needs glmnet)
+RELEVANCE <- "laplacian" # how features are ranked: "laplacian" or "mcfs" (needs glmnet)
 RUN_NAME <- RELEVANCE # names this run's outputs; change it when you change other settings too
 CLEAN_PLOTS <- TRUE # empty this run's plot folder first, so every file there is from this run
 
 datasets <- list(
-  # pre-cut 5 s bouts, labels per bout; not continuous, so no persistence
-  vultures = list(
-    features = "features_vultures",
-    tsbl = "vultures_tsbl", # the windows the features came from
-    labels = NULL, # labels are already in the feature table (column `label`)
-    order_cols = NULL,
-    min_purity = NULL
-  ),
-  # 2 s windows cut without regard to behaviour (wild-like); labels are
-  # attached afterwards from the hidden per-sample labels
-  cats = list(
-    features = "features_cats_unlab",
-    tsbl = "cats_unlab_tsbl",
-    labels = "cats_unlab_tsbl", # -> window_labels(): majority label + purity
-    order_cols = "segment", # consecutive windows within a run -> persistence
-    min_purity = NULL # e.g. 0.8 to score only fairly pure windows
+  # # pre-cut 5 s bouts, labels per bout; not continuous, so no persistence
+  # vultures = list(
+  #   features = "features_vultures",
+  #   tsbl = "vultures_tsbl", # the windows the features came from
+  #   labels = NULL, # labels are already in the feature table (column `label`)
+  #   order_cols = NULL,
+  #   min_purity = NULL
+  # ),
+  # # 2 s windows cut without regard to behaviour (wild-like); labels are
+  # # attached afterwards from the hidden per-sample labels
+  # cats = list(
+  #   features = "features_cats_unlab",
+  #   tsbl = "cats_unlab_tsbl",
+  #   labels = "cats_unlab_tsbl", # -> window_labels(): majority label + purity
+  #   order_cols = "segment", # consecutive windows within a run -> persistence
+  #   min_purity = NULL # e.g. 0.8 to score only fairly pure windows
+  # ),
+  # green turtles (Jeantet et al. 2020, BEBE): continuous, 2 s windows cut
+  # without regard to behaviour, ~139,000 windows from 13 turtles. Windows
+  # mostly "unknown" (not scored by BEBE) are clustered but not scored.
+  turtles = list(
+    features = "features_turtles",
+    tsbl = "turtles_tsbl",
+    labels = "turtles_tsbl",
+    order_cols = "segment",
+    min_purity = NULL,
+    drop_labels = "unknown" # labels left out of the scores
   )
 )
 
@@ -96,6 +108,9 @@ for (ds in names(datasets)) {
 
   # ── stage 5: evaluate (the only stage that reads labels) ───────────────────
   labs <- if (is.null(s$labels)) NULL else window_labels(read_tidy(s$labels))
+  if (!is.null(s$drop_labels)) {
+    labs$label[labs$label %in% s$drop_labels] <- NA # clustered, not scored
+  }
   ceil <- rf_ceiling(
     feats,
     selected,

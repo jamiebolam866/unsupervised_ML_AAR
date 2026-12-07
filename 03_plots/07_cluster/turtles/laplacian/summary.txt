@@ -1,0 +1,45 @@
+==== turtles: what the pipeline found ====
+
+1. WHICH FEATURES? 3 of 83 kept: q_sd (xyz), ODBA (xyz), acc_z sd.
+   On a tag they need: running (2), short_buffer (1).
+
+2. HOW MANY FEATURES? smallest n with mean stability (K = 2-8) within 0.05 of the best -> 3 (ranked by Laplacian score).
+   Mean stability by number of features: 3 = 0.79, 5 = 0.72, 10 = 0.75, 20 = 0.65, 40 = 0.63, 78 = 0.58.
+   Check with labels: mean ARI over K was highest with 3 features (0.46; 0.46 with the chosen 3).
+   Most behaviours found (any K tested): 3 features = 3, 5 features = 3, 10 features = 3, 20 features = 3, 40 features = 3, 78 features = 4 of 7.
+
+3. HOW MANY CLUSTERS? largest_stable = 3, gap = 7, ch = 2, db = 2, silhouette = 2.
+   The rules disagree (2 to 7): low K is the strongest single split, high K is finer structure to name.
+
+4. HOW GOOD WAS EACH CHOICE OF K? Best K by the labels: 5 (ARI 0.58, 2 of 7 behaviours found).
+   largest_stable  K =  3: ARI 0.54 (cost 0.04), macro-F1 0.23, 2 of 7 behaviours found
+   gap             K =  7: ARI 0.48 (cost 0.10), macro-F1 0.24, 2 of 7 behaviours found
+   ch              K =  2: ARI 0.38 (cost 0.20), macro-F1 0.21, 2 of 7 behaviours found
+   db              K =  2: ARI 0.38 (cost 0.20), macro-F1 0.21, 2 of 7 behaviours found
+   silhouette      K =  2: ARI 0.38 (cost 0.20), macro-F1 0.21, 2 of 7 behaviours found
+   Supervised ceiling (random forest, other individuals): ARI 0.62, macro-F1 0.38.
+
+5. WHICH BEHAVIOURS END UP TOGETHER? (K = 7; clusters named by their majority behaviour)
+   resting      found          recall 0.98; mostly in cluster 1 (resting, 87%), cluster 6 (resting, 10%)
+   swimming     found          recall 0.86; mostly in cluster 3 (swimming, 22%), cluster 2 (swimming, 20%)
+   breathing    NOT FOUND      recall 0.00; mostly in cluster 2 (swimming, 91%), cluster 7 (swimming, 5%)
+   feeding      NOT FOUND      recall 0.00; mostly in cluster 3 (swimming, 36%), cluster 1 (resting, 34%)
+   gliding      NOT FOUND      recall 0.00; mostly in cluster 1 (resting, 40%), cluster 5 (swimming, 30%)
+   scratching   NOT FOUND      recall 0.00; mostly in cluster 3 (swimming, 38%), cluster 4 (swimming, 22%)
+   staying_at_surface NOT FOUND      recall 0.00; mostly in cluster 2 (swimming, 82%), cluster 7 (swimming, 7%)
+
+6. WHAT DOES EACH CLUSTER LOOK LIKE? (K = 7; medians)
+    1 [resting]: 50% of bouts, 13 individuals; ODBA 0.0069
+    2 [swimming]: 15% of bouts, 13 individuals; ODBA 0.059
+    3 [swimming]: 10% of bouts, 13 individuals; ODBA 0.017
+    4 [swimming]: 7% of bouts, 13 individuals; ODBA 0.031
+    5 [swimming]: 6% of bouts, 13 individuals; ODBA 0.012
+    6 [resting]: 6% of bouts, 4 individuals; ODBA 0.004; 99% from T13 (dominated)
+    7 [swimming]: 6% of bouts, 13 individuals; ODBA 0.022
+   Persistence: 75% of consecutive windows stay in their cluster (chance 30%).
+
+7. NEXT: look at the clusters in the raw signal, then name them:
+   res <- read_tidy("pipeline_turtles_laplacian")
+   x <- add_clusters(read_tidy("turtles_tsbl"), res$cl, k = 7)
+   plot_signal(x, c(acc_x, acc_y, acc_z), mode = "time", id = "<an id>", shade_by = "cluster_k7", fs = <Hz>)
+   named <- name_clusters(res$cl, k = 7, names = c(`1` = "...", ...)); time_budget(named)

@@ -28,11 +28,12 @@ accelerometry, and on stubble quail ODBA from Druid tags.
 | `00_setup.R` | Shared setup, sourced by every script | |
 | `01_import_vultures.R` | Vulture bouts -> tsibble (20 Hz, 5 s bouts) | `vultures_tsbl` |
 | `02_import_cats.R` | Continuous cat data -> labelled and unlabelled 2 s bouts (40 Hz) | `cats_tsbl`, `cats_unlab_tsbl` |
+| `02b_import_turtles.R` | Green turtles (Jeantet et al. 2020, BEBE formatted; read from outside the project) -> unlabelled 2 s windows (20 Hz), 13 turtles | `turtles_tsbl`, `turtles_lab_tsbl` (same windows + labels, for plotting); not in git |
 | `03_import_quail.R` | Quail ODBA -> regular grids cut into clock-aligned bouts | `quail_odba_{30min,10min,1min}_tsbl` |
 | `04_features.R` | `calc_features()` for every dataset; DBA window sensitivity | `features_<dataset>` |
 | `05_projection.R` | `project_features()` / `explore_features()` | (exploration) |
 | `06_screen.R` | `screen_features()`, clusters in the signals, distributions | `screen_<dataset>_<norm>` |
-| `07_cluster.R` | The thin pipeline: select, cluster, evaluate, interpret (k-means; vultures and cats) | `pipeline_<dataset>_<run>` |
+| `07_cluster.R` | The thin pipeline: select, cluster, evaluate, interpret (k-means; vultures, cats and turtles) | `pipeline_<dataset>_<run>` |
 | `practice/` | Coding practice and one-off checks: `p01` Flapping and rhythm features; `p02` why MCFS ranks features worse than the Laplacian score (needs both 07 runs) | `03_plots/practice/` |
 
 ## Functions (`02_r_scripts/R/`)

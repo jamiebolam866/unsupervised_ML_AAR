@@ -378,12 +378,14 @@ plot.cluster_eval <- function(x, type = c("k", "confusion", "recall"), k = NULL,
 #'                   for stability). Larger K shows over-cluster-then-name;
 #'                   stability is NA where it was not computed.
 #' @param dataset    Name for the table.
+#' @param max_bouts  Larger datasets are scored on a random sample of this many
+#'                   bouts (as select_features()).
 #' @param seed       Random seed.
 #' @return Tibble: dataset, n, k, stability (from sel), ari, macro_f1,
 #'         n_found, n_behaviours; attribute "n_chosen". plot_selection_check()
 #'         draws it.
 evaluate_selection <- function(sel, data, labels = NULL, label_col = "label", min_n = 10,
-                               k = NULL, dataset = NA_character_, seed = 123) {
+                               k = NULL, dataset = NA_character_, max_bouts = 20000, seed = 123) {
   if (!inherits(sel, "feature_selection") || is.null(sel$n_curve)) {
     rlang::abort("`sel` must come from select_features(n = \"stable\").")
   }
@@ -394,6 +396,8 @@ evaluate_selection <- function(sel, data, labels = NULL, label_col = "label", mi
     for (b in by) if (is.factor(df[[b]]) || is.factor(labels[[b]])) { df[[b]] <- as.character(df[[b]]); labels[[b]] <- as.character(labels[[b]]) }
     df <- dplyr::left_join(dplyr::select(df, -dplyr::any_of(c(label_col, "purity"))), labels, by = by)
   }
+  set.seed(seed)
+  if (nrow(df) > max_bouts) df <- df[sort(sample(nrow(df), max_bouts)), ] # random sample, as select_features()
   L <- as.character(df[[label_col]])
   cnt <- table(L)
   ok <- !is.na(L) & L %in% names(cnt)[cnt >= min_n]

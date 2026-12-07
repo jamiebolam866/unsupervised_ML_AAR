@@ -4,3 +4,8 @@
 .httr-oauth
 .DS_Store
 .quarto
+
+# large, rebuilt by 02b_import_turtles.R and 04_features.R (section 2b)
+01_tidy_data/turtles_tsbl.rds
+01_tidy_data/turtles_lab_tsbl.rds
+01_tidy_data/features_turtles.rds

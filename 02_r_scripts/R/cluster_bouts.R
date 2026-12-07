@@ -95,6 +95,10 @@
 #' @param drop_id_driven Remove flagged features before step 2.
 #' @param rep_prefer  Family order for the graph representatives (as
 #'                    screen_features()).
+#' @param max_bouts   Larger datasets are represented by a random sample of
+#'                    this many bouts for all three steps (the neighbour graph
+#'                    grows with the square of the number of bouts). Default
+#'                    20,000; vultures and cats are smaller, so unaffected.
 #' @param seed,verbose Random seed; progress messages.
 #' @return A "feature_selection" object:
 #'   $selected  the chosen features in relevance order (pass the object, or
@@ -126,6 +130,7 @@ select_features <- function(data,
                             drop_id_driven = FALSE,
                             rep_prefer = c("stat", "pair", "orient", "dba", "vec", "seq", "freq", "wavelet",
                                            "custom", "catch22"),
+                            max_bouts = 20000,
                             seed = 123,
                             verbose = TRUE) {
   say <- function(...) if (verbose) rlang::inform(paste0(...))
@@ -143,6 +148,12 @@ select_features <- function(data,
   feat <- .screen_cols(data, feature_set, cols)
   set.seed(seed)
   df <- tibble::as_tibble(data)
+  n_bouts <- nrow(df)
+  if (n_bouts > max_bouts) {
+    df <- df[sort(sample(n_bouts, max_bouts)), ]
+    say("Large dataset: using a random sample of ", format(max_bouts, big.mark = ","), " of ",
+        format(n_bouts, big.mark = ","), " bouts (max_bouts).")
+  }
   ids <- as.character(df[[id_col]])
 
   # ---- usable features ------------------------------------------------------------
@@ -261,6 +272,7 @@ select_features <- function(data,
                     mcfs_k = if (relevance == "mcfs") attr(mcfs, "n_eig") else NA_integer_, n_folds = n_folds,
                     stable_tol = stable_tol, id_flag = id_flag, drop_id_driven = drop_id_driven,
                     n_candidates = length(use), n_non_copy = length(kept), id_col = id_col, seed = seed,
+                    n_bouts = n_bouts, n_bouts_used = nrow(df),
                     runtime_s = runtime)
   ), class = "feature_selection")
   say("Selected ", n_use, " of ", length(use), " features (", rule, ").",

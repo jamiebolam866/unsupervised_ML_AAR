@@ -1,6 +1,7 @@
 # 04_features.R — bout-level features for every dataset (calc_features())
 #
 # In:  01_tidy_data/vultures_tsbl.rds, cats_tsbl.rds, cats_unlab_tsbl.rds,
+#      turtles_tsbl.rds (02b_import_turtles.R),
 #      quail_odba_<grid>_tsbl.rds (01-03 import scripts)
 # Out: 01_tidy_data/features_<dataset>.rds   one row per bout, feature columns
 #                                            <family>__<stream>__<feature>
@@ -96,6 +97,34 @@ res_cats <- winlen_sensitivity(cats_tsbl, fs = 40, winlen_s = c(0.25, 0.5, 0.75,
 res_cats$overview
 res_cats$plots$separation
 ggsave(file.path(plot_dir, "winlen_cats_separation.png"), res_cats$plots$separation, width = 9, height = 5)
+
+# ── 2b. green turtles (unlabelled 2 s windows) ───────────────────────────────
+# ~139,000 windows, so only the two sets the pipeline uses for now (Nathan +
+# Wavelet, ~15-20 min); add sets later if needed. The features file is ~80 MB
+# and NOT tracked in git (.gitignore): rerun this section to rebuild it.
+# Axis roles: CATS tags, assumed x = forward (surge), y = side (sway), z =
+# dorso-ventral (heave), as Jeantet et al.'s scripts treat them; only the
+# orientation features depend on this.
+turtle_sensors <- tibble::tribble(
+  ~sensor, ~type,           ~column, ~role,   ~sign,
+  "acc",   "accelerometer", "acc_x", "surge", 1,
+  "acc",   "accelerometer", "acc_y", "sway",  1,
+  "acc",   "accelerometer", "acc_z", "heave", 1
+)
+turtles_tsbl <- read_tidy("turtles_tsbl")
+tic("turtle features")
+turtle_features <- calc_features(
+  turtles_tsbl,
+  c(acc_x, acc_y, acc_z),
+  feature_set = c("nathan", "wavelet"),
+  sensors = turtle_sensors,
+  winlen_dba_s = 1,
+  fs = 20,
+  seed = SEED
+)
+toc()
+save_tidy(turtle_features, "features_turtles")
+rm(turtles_tsbl)
 
 # ── 3. quail ODBA ────────────────────────────────────────────────────────────
 # One stream (ODBA, already a summary computed on the tag), so only the
