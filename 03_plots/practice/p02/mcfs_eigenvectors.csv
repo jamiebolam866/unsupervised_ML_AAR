@@ -1,0 +1,9 @@
+eigenvector,main_behaviour,behaviour_share,main_bird,bird_share,n_birds,first_feature
+1,Soaring,1,202378,0.26,8,q_acf1 (xyz)
+2,Lying,0.99,200377,0.91,4,"acc_x mean, acc_x max"
+3,Soaring,1,202386,0.34,9,q_trend (xyz)
+4,Lying,0.97,202387,0.99,2,acc_x acf1
+5,Eating,0.71,202387,0.36,15,acc_y cwt_p02
+6,Lying,0.84,210819,0.7,7,"acc_y min, acc_x max"
+7,Standing,0.98,202387,0.97,3,acc_y cwt_p01
+8,Eating,0.92,202387,0.45,8,acc_y trend

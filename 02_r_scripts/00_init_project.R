@@ -13,7 +13,7 @@ renv::restore()
 #   "patchwork", "tictoc", "brooke-watson/BRRR", "tsibble"
 # ))
 # # machine learning
-# renv::install(c("YuHuiDeakin/rabc", "theft", "theftdlc", "ranger"))
+# renv::install(c("YuHuiDeakin/rabc", "theft", "theftdlc", "ranger", "glmnet", "RSpectra"))
 # # stats
 # renv::install(c("diptest", "RANN"))
 # renv::snapshot()

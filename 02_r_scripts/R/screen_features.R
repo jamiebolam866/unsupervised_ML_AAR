@@ -146,8 +146,8 @@
 #   et al. 2001) is computed for K = 1 .. max(k) on the same representatives:
 #   it compares the clusters with clusters of structureless reference data and
 #   is the only rule here that can return 1. Two more common rules, the
-#   Calinski-Harabasz index and mean silhouette width, are reported per K for
-#   comparison. All four rules and the K each picks are in $k_rules; the full
+#   Calinski-Harabasz and Davies-Bouldin indices and mean silhouette width, are
+#   reported per K for comparison. All five rules and the K each picks are in $k_rules; the full
 #   per-K table is $k_choice; plot(x, "k"). Rules are in choose_k.R.
 #
 # =============================================================================
@@ -162,8 +162,8 @@
 #   $stability  set-level stability per K (mean and sd over folds; plus
 #               ari_labels with labels).
 #   $k_choice   one row per K = 1 .. max(k): stability, gap (+ SE), CH index,
-#               silhouette (and ari_labels with labels).
-#   $k_rules    the K each label-free rule picks: largest_stable, gap, ch,
+#               DB index, silhouette (and ari_labels with labels).
+#   $k_rules    the K each label-free rule picks: largest_stable, gap, ch, db,
 #               silhouette. Only gap can pick K = 1.
 #   $sparse     sparse k-means: L1 bound and number of features kept per K.
 #   $clusters   label x cluster counts per K (labelled data only).
@@ -600,7 +600,7 @@ screen_features <- function(
     tibble::as_tibble(km_all)
   )
 
-  # ---- 5b. choosing K: gap statistic (can say K = 1), CH, silhouette ---------------
+  # ---- 5b. choosing K: gap statistic (can say K = 1), CH, DB, silhouette ---------------
   gap <- NULL
   if (gap_B > 0) {
     say("Gap statistic, K = 1-", max(k), " (", gap_B, " reference sets) ...")
@@ -618,6 +618,13 @@ screen_features <- function(
     k_choice$k,
     function(kk) {
       if (kk %in% k) .ch_index(Xr, km_all[[paste0("k", kk)]]) else NA_real_
+    },
+    numeric(1)
+  )
+  k_choice$db <- vapply(
+    k_choice$k,
+    function(kk) {
+      if (kk %in% k) .db_index(Xr, km_all[[paste0("k", kk)]]) else NA_real_
     },
     numeric(1)
   )
@@ -904,10 +911,11 @@ screen_features <- function(
   structure(x, logged = logged)
 }
 
-# Laplacian score (He et al. 2005), as Rdimtools::do.lscore but with a sparse
-# k-NN graph: S_ij = exp(-d_ij^2 / t) for union-symmetrised neighbours.
-.laplacian_score <- function(Xn, graph_cols, k = 10, t = NULL) {
-  G <- Xn[, graph_cols, drop = FALSE]
+# k-nearest-neighbour graph of the bouts, shared by the Laplacian score and
+# MCFS: edge weight S_ij = exp(-d_ij^2 / t) for union-symmetrised neighbours
+# (each unordered pair once). Returns the edge list (i, j, w), each bout's
+# degree (sum of its edge weights) and n.
+.knn_graph <- function(G, k = 10, t = NULL) {
   n <- nrow(G)
   kk <- min(k + 1, n)
   nn <- RANN::nn2(G, k = kk)
@@ -920,30 +928,81 @@ screen_features <- function(
   if (!is.finite(t) || t <= 0) {
     t <- 1
   }
-  # union symmetrisation: keep each unordered pair once
   key <- paste(pmin(i, j), pmax(i, j))
   keep <- !duplicated(key) & i != j
   i <- i[keep]
   j <- j[keep]
   w <- exp(-d2[keep] / t)
-  deg <- tabulate(i, n) * 0
-  deg <- deg +
-    vapply(
-      split(c(w, w), factor(c(i, j), levels = seq_len(n))),
-      sum,
-      numeric(1)
-    )
+  deg <- vapply(
+    split(c(w, w), factor(c(i, j), levels = seq_len(n))),
+    sum,
+    numeric(1)
+  )
+  list(i = i, j = j, w = w, deg = deg, n = n)
+}
+
+# Laplacian score (He et al. 2005), as Rdimtools::do.lscore but with a sparse
+# k-NN graph (.knn_graph()). Lower = more relevant.
+.laplacian_score <- function(Xn, graph_cols, k = 10, t = NULL) {
+  g <- .knn_graph(Xn[, graph_cols, drop = FALSE], k = k, t = t)
   vapply(
     colnames(Xn),
     function(f) {
       fr <- Xn[, f]
-      ft <- fr - sum(fr * deg) / sum(deg)
-      num <- sum(w * (ft[i] - ft[j])^2) # f' L f for the symmetric graph
-      den <- sum(deg * ft^2)
+      ft <- fr - sum(fr * g$deg) / sum(g$deg)
+      num <- sum(g$w * (ft[g$i] - ft[g$j])^2) # f' L f for the symmetric graph
+      den <- sum(g$deg * ft^2)
       if (den <= 0) NA_real_ else num / den
     },
     numeric(1)
   )
+}
+
+# Multi-Cluster Feature Selection (MCFS; Cai, Zhang & He 2010).
+#   1. The same k-NN graph as the Laplacian score.
+#   2. Its spectral embedding: the n_eig smoothest non-trivial eigenvectors of
+#      the graph (generalised problem L y = lambda D y). Each eigenvector is a
+#      "direction" along which the bouts fall into groups; together they
+#      describe several clusters at once, small ones included.
+#   3. For each eigenvector, a lasso regression of it on all features. The
+#      lasso lets features in one at a time, the most useful first.
+#   4. A feature's score is how early it enters for ANY eigenvector (the
+#      largest lambda at which its coefficient becomes non-zero, as a share of
+#      that path's first lambda): 1 = first in, 0 = never. Higher = more
+#      relevant. Ties (e.g. never entered) are broken by the largest absolute
+#      coefficient at the end of the path.
+# Cai et al. score max |coefficient| at a fixed number of features d; the entry
+# order gives the same top features for every d at once, which step 3 of
+# select_features() needs (it tries several numbers of features).
+# Needs RSpectra (eigenvectors of a sparse matrix) and glmnet (lasso).
+.mcfs_score <- function(Xn, graph_cols, k = 10, n_eig = 8, t = NULL) {
+  rlang::check_installed(c("RSpectra", "glmnet", "Matrix"), reason = "for MCFS.")
+  g <- .knn_graph(Xn[, graph_cols, drop = FALSE], k = k, t = t)
+  # D^-1/2 W D^-1/2: its largest eigenvectors v give y = D^-1/2 v, the smallest
+  # of L y = lambda D y. The largest (lambda = 0, constant y) is dropped.
+  dh <- 1 / sqrt(pmax(g$deg, 1e-12))
+  S <- Matrix::sparseMatrix(
+    i = c(g$i, g$j),
+    j = c(g$j, g$i),
+    x = rep(g$w * dh[g$i] * dh[g$j], 2),
+    dims = c(g$n, g$n)
+  )
+  n_eig <- min(n_eig, g$n - 2)
+  e <- RSpectra::eigs_sym(S, k = n_eig + 1, which = "LA")
+  Y <- e$vectors[, order(-e$values), drop = FALSE][, -1, drop = FALSE] * dh
+  Z <- scale(Xn)
+  Z[!is.finite(Z)] <- 0
+  entry <- matrix(0, ncol(Z), ncol(Y), dimnames = list(colnames(Xn), NULL))
+  last <- entry
+  for (m in seq_len(ncol(Y))) {
+    fit <- glmnet::glmnet(Z, Y[, m], alpha = 1, standardize = FALSE, nlambda = 200, lambda.min.ratio = 1e-4)
+    B <- as.matrix(fit$beta)
+    nz <- B != 0
+    first <- apply(nz, 1, function(r) if (any(r)) which(r)[1] else NA_integer_)
+    entry[, m] <- ifelse(is.na(first), 0, fit$lambda[first] / fit$lambda[1])
+    last[, m] <- abs(B[, ncol(B)])
+  }
+  structure(apply(entry, 1, max), tiebreak = apply(last, 1, max), n_eig = ncol(Y))
 }
 
 # ---- sparse k-means (Witten & Tibshirani 2010), following sparcl 1.0.4 -------------

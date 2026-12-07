@@ -1,0 +1,43 @@
+==== cats: what the pipeline found ====
+
+1. WHICH FEATURES? 3 of 83 kept: acc_y trend, acc_z trend, acc_x mean.
+   On a tag they need: running (3).
+
+2. HOW MANY FEATURES? smallest n with mean stability (K = 2-8) within 0.05 of the best -> 3 (ranked by MCFS).
+   Mean stability by number of features: 3 = 0.49, 5 = 0.41, 10 = 0.37, 20 = 0.34, 40 = 0.30, 80 = 0.40.
+   Check with labels: mean ARI over K was highest with 80 features (0.19; 0.08 with the chosen 3).
+   Most behaviours found (any K tested): 3 features = 2, 5 features = 2, 10 features = 2, 20 features = 2, 40 features = 2, 80 features = 2 of 5.
+
+3. HOW MANY CLUSTERS? largest_stable = 4, gap = 4, ch = 4, db = 4, silhouette = 7.
+   The rules disagree (4 to 7): low K is the strongest single split, high K is finer structure to name.
+
+4. HOW GOOD WAS EACH CHOICE OF K? Best K by the labels: 2 (ARI 0.13, 1 of 5 behaviours found).
+   largest_stable  K =  4: ARI 0.08 (cost 0.05), macro-F1 0.18, 1 of 5 behaviours found
+   gap             K =  4: ARI 0.08 (cost 0.05), macro-F1 0.18, 1 of 5 behaviours found
+   ch              K =  4: ARI 0.08 (cost 0.05), macro-F1 0.18, 1 of 5 behaviours found
+   db              K =  4: ARI 0.08 (cost 0.05), macro-F1 0.18, 1 of 5 behaviours found
+   silhouette      K =  7: ARI 0.09 (cost 0.04), macro-F1 0.18, 1 of 5 behaviours found
+   Supervised ceiling (random forest, other individuals): ARI 0.11, macro-F1 0.21.
+
+5. WHICH BEHAVIOURS END UP TOGETHER? (K = 7; clusters named by their majority behaviour)
+   Rest         found          recall 1.00; mostly in cluster 1 (Rest, 34%), cluster 2 (Rest, 32%)
+   Feed         NOT FOUND      recall 0.00; mostly in cluster 1 (Rest, 33%), cluster 6 (Rest, 18%)
+   Run          NOT FOUND      recall 0.00; mostly in cluster 5 (Rest, 28%), cluster 3 (Rest, 22%)
+   Trot         NOT FOUND      recall 0.00; mostly in cluster 1 (Rest, 21%), cluster 5 (Rest, 21%)
+   Walk         NOT FOUND      recall 0.00; mostly in cluster 3 (Rest, 23%), cluster 4 (Rest, 23%)
+
+6. WHAT DOES EACH CLUSTER LOOK LIKE? (K = 7; medians)
+    1 [Rest]: 29% of bouts, 9 individuals; ODBA 0.04, pitch -25, roll -7.4, freq_z 3
+    2 [Rest]: 27% of bouts, 8 individuals; ODBA 0.04, pitch -25, roll 7.4, freq_z 3; 56% from F4 (dominated)
+    3 [Rest]: 11% of bouts, 9 individuals; ODBA 0.13, pitch -27, roll 7, freq_z 1.5; 52% from F1 (dominated)
+    4 [Rest]: 11% of bouts, 9 individuals; ODBA 0.14, pitch -26, roll 7.2, freq_z 1.5; 57% from F1 (dominated)
+    5 [Rest]: 10% of bouts, 9 individuals; ODBA 0.15, pitch -26, roll -9.3, freq_z 1.5
+    6 [Rest]: 9% of bouts, 9 individuals; ODBA 0.1, pitch -28, roll -10, freq_z 1.5
+    7 [Rest]: 4% of bouts, 9 individuals; ODBA 0.2, pitch -8.7, roll -12, freq_z 2.5
+   Persistence: 53% of consecutive windows stay in their cluster (chance 20%).
+
+7. NEXT: look at the clusters in the raw signal, then name them:
+   res <- read_tidy("pipeline_cats_mcfs")
+   x <- add_clusters(read_tidy("cats_unlab_tsbl"), res$cl, k = 7)
+   plot_signal(x, c(acc_x, acc_y, acc_z), mode = "time", id = "<an id>", shade_by = "cluster_k7", fs = <Hz>)
+   named <- name_clusters(res$cl, k = 7, names = c(`1` = "...", ...)); time_budget(named)

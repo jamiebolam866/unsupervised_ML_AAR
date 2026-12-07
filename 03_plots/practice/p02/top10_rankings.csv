@@ -1,0 +1,11 @@
+rank,laplacian,mcfs
+1,q_sd (xyz),acc_y cwt_p01
+2,acc_y min,acc_x mean
+3,acc_x sd,acc_y min
+4,acc_y max,q_trend (xyz)
+5,q_min (xyz),acc_y trend
+6,acc_x min,q_acf1 (xyz)
+7,acc_z cwt_p15,acc_x acf1
+8,acc_y cwt_p13,acc_x max
+9,acc_x cwt_p01,acc_z trend
+10,acc_z cwt_p02,cor (xyz)

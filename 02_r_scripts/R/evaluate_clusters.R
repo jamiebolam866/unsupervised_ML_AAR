@@ -27,7 +27,7 @@
 # These reward different things: over-clustering lowers ARI and completeness
 # but can raise macro_f1 (small clusters can be named after rare behaviours).
 #
-# Label-free scores carried over from cluster_bouts(): stability, gap, ch,
+# Label-free scores carried over from cluster_bouts(): stability, gap, ch, db,
 # silhouette, id_dependence; plus, with `order_cols`, persistence = share of
 # consecutive windows (same individual and run) in the same cluster, against
 # the share expected by chance from the cluster sizes. Real behaviour lasts
@@ -315,7 +315,7 @@ plot.cluster_eval <- function(x, type = c("k", "confusion", "recall"), k = NULL,
       ggplot2::geom_point(data = rr, ggplot2::aes(y = .data$value + .data$nudge, colour = .data$rule), size = 3) +
       ggplot2::facet_wrap(~ score, ncol = 1) +
       ggplot2::scale_colour_manual(values = c(largest_stable = "#0072B2", gap = "#D55E00", ch = "#009E73",
-                                              silhouette = "#CC79A7"), name = "K picked by") +
+                                              db = "#E69F00", silhouette = "#CC79A7"), name = "K picked by") +
       ggplot2::scale_x_continuous(breaks = sort(unique(long$k))) +
       ggplot2::labs(x = "Number of clusters (K)", y = NULL, title = paste0(ttl, "how good is each label-free choice of K?"),
                     subtitle = "Lines: scores against the labels at every K. Points: the K each rule chose (stacked if several).") +

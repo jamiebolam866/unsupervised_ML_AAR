@@ -1,0 +1,50 @@
+==== vultures: what the pipeline found ====
+
+1. WHICH FEATURES? 20 of 83 kept: acc_y cwt_p01, acc_x mean, acc_y min, q_trend (xyz), acc_y trend, q_acf1 (xyz), acc_x acf1, acc_x max, acc_z trend, cor (xyz), acc_y cwt_p06, q_sd (xyz), acc_z cwt_p01, incl_circvar (xyz), acc_y max, acc_z kurtosis, acc_z cwt_p15, cor (xyz), acc_x kurtosis, acc_x cwt_p01.
+   42 were near-copies of a more relevant feature, e.g. acc_y cwt_p02 (copy of acc_y cwt_p01); acc_y cwt_p07 (copy of acc_y cwt_p06); acc_y mean (copy of acc_y min).
+   Flagged as varying mostly between individuals (id_share >= 0.5): acc_x mean (0.54), acc_y min (0.59), q_acf1 (xyz) (0.70), cor (xyz) (0.69), q_sd (xyz) (0.57), acc_y max (0.68), acc_z cwt_p15 (0.57). Could be time budgets or tag fit.
+   On a tag they need: running (15), wavelet (5).
+
+2. HOW MANY FEATURES? smallest n with mean stability (K = 2-8) within 0.05 of the best -> 20 (ranked by MCFS).
+   Mean stability by number of features: 3 = 0.55, 5 = 0.50, 10 = 0.49, 20 = 0.61, 40 = 0.60, 41 = 0.59.
+   Check with labels: mean ARI over K was highest with 20 features (0.45; 0.45 with the chosen 20).
+   Most behaviours found (any K tested): 3 features = 4, 5 features = 4, 10 features = 4, 20 features = 4, 40 features = 4, 41 features = 5 of 6.
+
+3. HOW MANY CLUSTERS? largest_stable = 3, gap = 12, ch = 2, db = 4, silhouette = 4.
+   The rules disagree (2 to 12): low K is the strongest single split, high K is finer structure to name.
+
+4. HOW GOOD WAS EACH CHOICE OF K? Best K by the labels: 3 (ARI 0.68, 3 of 6 behaviours found).
+   largest_stable  K =  3: ARI 0.68 (cost 0.00), macro-F1 0.43, 3 of 6 behaviours found
+   gap             K = 12: ARI 0.28 (cost 0.40), macro-F1 0.61, 4 of 6 behaviours found
+   ch              K =  2: ARI 0.55 (cost 0.13), macro-F1 0.26, 2 of 6 behaviours found
+   db              K =  4: ARI 0.64 (cost 0.04), macro-F1 0.43, 3 of 6 behaviours found
+   silhouette      K =  4: ARI 0.64 (cost 0.04), macro-F1 0.43, 3 of 6 behaviours found
+   Supervised ceiling (random forest, other individuals): ARI 0.83, macro-F1 0.75.
+
+5. WHICH BEHAVIOURS END UP TOGETHER? (K = 12; clusters named by their majority behaviour)
+   Soaring      found          recall 0.99; mostly in cluster 3 (Soaring, 50%), cluster 4 (Soaring, 49%)
+   Lying        found          recall 0.98; mostly in cluster 10 (Lying, 74%), cluster 12 (Lying, 24%)
+   Standing     found          recall 0.97; mostly in cluster 1 (Standing, 36%), cluster 2 (Standing, 26%)
+   Eating       found          recall 0.82; mostly in cluster 6 (Eating, 41%), cluster 7 (Eating, 40%)
+   Flapping     NOT FOUND      recall 0.00; mostly in cluster 7 (Eating, 51%), cluster 6 (Eating, 47%)
+   Ground       NOT FOUND      recall 0.00; mostly in cluster 6 (Eating, 34%), cluster 7 (Eating, 34%)
+
+6. WHAT DOES EACH CLUSTER LOOK LIKE? (K = 12; medians)
+    1 [Standing]: 22% of bouts, 11 individuals; ODBA 0.0095, pitch 56, roll 1.2, freq_z 0.6; 72% from 202373 (dominated)
+    2 [Standing]: 16% of bouts, 10 individuals; ODBA 0.0089, pitch 56, roll 2.6, freq_z 0.6; 66% from 202373 (dominated)
+    3 [Soaring]: 10% of bouts, 9 individuals; ODBA 0.084, pitch 8.6, roll -1.1, freq_z 0.4
+    4 [Soaring]: 10% of bouts, 11 individuals; ODBA 0.088, pitch 8.7, roll -1.1, freq_z 0.6
+    5 [Standing]: 8% of bouts, 10 individuals; ODBA 0.014, pitch 56, roll 3.5, freq_z 0.8
+    6 [Eating]: 7% of bouts, 27 individuals; ODBA 0.27, pitch 26, roll 1.7, freq_z 2.2
+    7 [Eating]: 7% of bouts, 22 individuals; ODBA 0.27, pitch 24, roll 1.7, freq_z 2
+    8 [Standing]: 6% of bouts, 13 individuals; ODBA 0.032, pitch 59, roll 2, freq_z 1.8; 50% from 202373 (dominated)
+    9 [Standing]: 5% of bouts, 14 individuals; ODBA 0.051, pitch 46, roll 2, freq_z 0.4
+   10 [Lying]: 5% of bouts, 9 individuals; ODBA 0.012, pitch 18, roll -9.4, freq_z 2
+   11 [Standing]: 4% of bouts, 11 individuals; ODBA 0.064, pitch 43, roll 1.4, freq_z 0.4
+   12 [Lying]: 2% of bouts, 7 individuals; ODBA 0.0061, pitch -0.41, roll 13, freq_z 4.2; 78% from 210819 (dominated)
+
+7. NEXT: look at the clusters in the raw signal, then name them:
+   res <- read_tidy("pipeline_vultures_mcfs")
+   x <- add_clusters(read_tidy("vultures_tsbl"), res$cl, k = 12)
+   plot_signal(x, c(acc_x, acc_y, acc_z), mode = "time", id = "<an id>", shade_by = "cluster_k12", fs = <Hz>)
+   named <- name_clusters(res$cl, k = 12, names = c(`1` = "...", ...)); time_budget(named)

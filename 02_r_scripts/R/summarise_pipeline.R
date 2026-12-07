@@ -29,14 +29,17 @@
 #' @param data    The feature table, only needed to describe a K other than
 #'                the one whose profiles were saved.
 #' @param tsbl_name Name of the windows tsibble, for the hint in question 7.
+#' @param rds_name Name the run was saved under in 01_tidy_data/, for the same
+#'                hint (default "pipeline_<dataset>").
 #' @param id_dominance Share of a cluster's bouts from one individual above
 #'                which the cluster is called "dominated" (question 6).
 #' @return The summary lines (invisibly); also printed.
 summarise_pipeline <- function(res, dataset = NULL, k = NULL, data = NULL, tsbl_name = "<windows tsibble>",
-                               id_dominance = 0.5) {
+                               rds_name = NULL, id_dominance = 0.5) {
   sel <- res$selected; cl <- res$cl; ev <- res$ev; chk <- res$sel_check
   dataset <- dataset %||% ev$settings$dataset %||% "dataset"
   k <- k %||% ev$settings$default_k
+  rds_name <- rds_name %||% paste0("pipeline_", dataset)
   out <- c(paste0("==== ", dataset, ": what the pipeline found ===="), "")
   add <- function(...) out <<- c(out, paste0(...))
 
@@ -62,7 +65,8 @@ summarise_pipeline <- function(res, dataset = NULL, k = NULL, data = NULL, tsbl_
   add("")
 
   # 2 how many features ---------------------------------------------------------------
-  add("2. HOW MANY FEATURES? ", sel$settings$rule, " -> ", sel$settings$n_chosen, ".")
+  add("2. HOW MANY FEATURES? ", sel$settings$rule, " -> ", sel$settings$n_chosen,
+      " (ranked by ", if (identical(sel$settings$relevance, "mcfs")) "MCFS" else "Laplacian score", ").")
   if (!is.null(sel$n_summary)) {
     ns <- sel$n_summary
     add("   Mean stability by number of features: ", paste0(ns$n, " = ", .fmt(ns$stability), collapse = ", "), ".")
@@ -158,7 +162,7 @@ summarise_pipeline <- function(res, dataset = NULL, k = NULL, data = NULL, tsbl_
 
   # 7 next --------------------------------------------------------------------------------
   add("7. NEXT: look at the clusters in the raw signal, then name them:")
-  add("   res <- read_tidy(\"pipeline_", dataset, "\")")
+  add("   res <- read_tidy(\"", rds_name, "\")")
   add("   x <- add_clusters(read_tidy(\"", tsbl_name, "\"), res$cl, k = ", k, ")")
   add("   plot_signal(x, c(acc_x, acc_y, acc_z), mode = \"time\", id = \"<an id>\", shade_by = \"cluster_k", k, "\", fs = <Hz>)")
   add("   named <- name_clusters(res$cl, k = ", k, ", names = c(`1` = \"...\", ...)); time_budget(named)")

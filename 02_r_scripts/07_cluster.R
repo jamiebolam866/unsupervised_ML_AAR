@@ -7,9 +7,11 @@
 #
 # In:  01_tidy_data/features_vultures.rds, features_cats_unlab.rds (04_features.R)
 #      01_tidy_data/cats_unlab_tsbl.rds (02_import_cats.R; hidden labels)
-# Out: 01_tidy_data/pipeline_<dataset>.rds    every stage's output
-#      03_plots/07_cluster/<dataset>/          plots and CSVs per dataset
-#      03_plots/07_cluster/rules_all.csv       what each K rule cost, all datasets
+# Out (<run> = RUN_NAME, so runs with different settings don't overwrite
+# each other):
+#      01_tidy_data/pipeline_<dataset>_<run>.rds  every stage's output
+#      03_plots/07_cluster/<dataset>/<run>/       plots and CSVs per dataset
+#      03_plots/07_cluster/rules_all_<run>.csv    what each K rule cost, all datasets
 #
 # The six stages and the table each hands on (README.md, "The thin pipeline"):
 #   1 Data            windows table   01-03 scripts (one row per sample)
@@ -28,7 +30,9 @@ K_RANGE <- 1:12 # K = 1 lets the gap statistic say "one group"
 NORM <- "RobustSigmoid" # as screen_features(); try "zScore" too
 FEATURE_SETS <- c("nathan", "wavelet") # while developing; NULL = every feature
 N_FEATURES <- "stable" # "stable" = chosen by stability; or a number; Inf = all
-CLEAN_PLOTS <- TRUE # empty each dataset's plot folder first, so every file there is from this run
+RELEVANCE <- "mcfs" # how features are ranked: "laplacian" or "mcfs" (needs glmnet)
+RUN_NAME <- RELEVANCE # names this run's outputs; change it when you change other settings too
+CLEAN_PLOTS <- TRUE # empty this run's plot folder first, so every file there is from this run
 
 datasets <- list(
   # pre-cut 5 s bouts, labels per bout; not continuous, so no persistence
@@ -54,7 +58,8 @@ results <- list()
 
 for (ds in names(datasets)) {
   s <- datasets[[ds]]
-  plot_dir <- out_dir("plots", script, ds)
+  plot_dir <- out_dir("plots", script, ds, RUN_NAME)
+  rds_name <- paste0("pipeline_", ds, "_", RUN_NAME)
   if (CLEAN_PLOTS) {
     unlink(list.files(plot_dir, full.names = TRUE)) # old runs stay in git history
   }
@@ -65,7 +70,7 @@ for (ds in names(datasets)) {
   feats <- read_tidy(s$features)
 
   # ── stage 3: select features (no labels used) ───────────────────────────
-  # 1 rank by relevance (Laplacian score), 2 skip near-copies of a more
+  # 1 rank by relevance (Laplacian score or MCFS), 2 skip near-copies of a more
   # relevant feature, 3 keep the fewest whose clusters are as stable across
   # individuals as the best. Features varying mostly between individuals are
   # flagged (id_share), not removed. See ?select_features in cluster_bouts.R.
@@ -73,6 +78,7 @@ for (ds in names(datasets)) {
     feats,
     feature_set = FEATURE_SETS,
     n = N_FEATURES,
+    relevance = RELEVANCE,
     norm_method = NORM,
     seed = SEED
   )
@@ -135,14 +141,15 @@ for (ds in names(datasets)) {
     ceiling = ceil,
     profiles = prof
   )
-  save_tidy(results[[ds]], paste0("pipeline_", ds))
+  save_tidy(results[[ds]], rds_name)
 
   # the seven questions in plain sentences (README "Reading the outputs");
   # also saved as summary.txt: start there
   summary_txt <- summarise_pipeline(
     results[[ds]],
     dataset = ds,
-    tsbl_name = s$tsbl
+    tsbl_name = s$tsbl,
+    rds_name = rds_name
   )
   writeLines(summary_txt, file.path(plot_dir, "summary.txt"))
 
@@ -205,6 +212,7 @@ for (ds in names(datasets)) {
 
 # ── all datasets: what did each label-free choice of K cost? ─────────────────
 rules_all <- bind_rows(lapply(results, \(r) r$ev$rules)) |>
+  mutate(run = RUN_NAME, .after = "dataset") |>
   left_join(
     bind_rows(lapply(names(results), \(d) {
       mutate(results[[d]]$ceiling$scores, dataset = d)
@@ -213,12 +221,15 @@ rules_all <- bind_rows(lapply(results, \(r) r$ev$rules)) |>
     by = "dataset"
   )
 rules_all
-write_csv(rules_all, file.path(out_dir("plots", script), "rules_all.csv"))
+write_csv(
+  rules_all,
+  file.path(out_dir("plots", script), paste0("rules_all_", RUN_NAME, ".csv"))
+)
 BRRR::skrrrahh("soulja")
 
 # ── look at the clusters in the signal ───────────────────────────────────────
-# (interactive; reload a finished run with read_tidy("pipeline_vultures"))
-res <- read_tidy("pipeline_vultures")
+# (interactive; reload a finished run with read_tidy("pipeline_vultures_laplacian"))
+res <- read_tidy(paste0("pipeline_vultures_", RUN_NAME))
 plot(res$ev, "confusion", k = 4) # any K that was fitted
 plot(res$ev, "confusion", k = 5)
 plot(res$ev, "confusion", k = 6)

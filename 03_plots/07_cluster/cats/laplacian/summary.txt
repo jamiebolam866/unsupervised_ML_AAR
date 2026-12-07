@@ -4,18 +4,19 @@
    3 were near-copies of a more relevant feature, e.g. ODBA (xyz) (copy of q_sd (xyz)); acc_z sd (copy of q_sd (xyz)); incl_circvar (xyz) (copy of acc_y sd).
    On a tag they need: running (3).
 
-2. HOW MANY FEATURES? smallest n with mean stability (K = 2-8) within 0.05 of the best -> 3.
+2. HOW MANY FEATURES? smallest n with mean stability (K = 2-8) within 0.05 of the best -> 3 (ranked by Laplacian score).
    Mean stability by number of features: 3 = 0.58, 5 = 0.56, 10 = 0.53, 20 = 0.45, 40 = 0.52, 80 = 0.40.
    Check with labels: mean ARI over K was highest with 3 features (0.29; 0.29 with the chosen 3).
    Most behaviours found (any K tested): 3 features = 2, 5 features = 2, 10 features = 2, 20 features = 2, 40 features = 2, 80 features = 2 of 5.
 
-3. HOW MANY CLUSTERS? largest_stable = 3, gap = 4, ch = 2, silhouette = 2.
+3. HOW MANY CLUSTERS? largest_stable = 3, gap = 4, ch = 2, db = 2, silhouette = 2.
    The rules disagree (2 to 4): low K is the strongest single split, high K is finer structure to name.
 
 4. HOW GOOD WAS EACH CHOICE OF K? Best K by the labels: 2 (ARI 0.50, 2 of 5 behaviours found).
    largest_stable  K =  3: ARI 0.43 (cost 0.07), macro-F1 0.33, 2 of 5 behaviours found
    gap             K =  4: ARI 0.36 (cost 0.15), macro-F1 0.33, 2 of 5 behaviours found
    ch              K =  2: ARI 0.50 (cost 0.00), macro-F1 0.31, 2 of 5 behaviours found
+   db              K =  2: ARI 0.50 (cost 0.00), macro-F1 0.31, 2 of 5 behaviours found
    silhouette      K =  2: ARI 0.50 (cost 0.00), macro-F1 0.31, 2 of 5 behaviours found
    Supervised ceiling (random forest, other individuals): ARI 0.59, macro-F1 0.43.
 
@@ -34,7 +35,7 @@
    Persistence: 73% of consecutive windows stay in their cluster (chance 37%).
 
 7. NEXT: look at the clusters in the raw signal, then name them:
-   res <- read_tidy("pipeline_cats")
+   res <- read_tidy("pipeline_cats_laplacian")
    x <- add_clusters(read_tidy("cats_unlab_tsbl"), res$cl, k = 4)
    plot_signal(x, c(acc_x, acc_y, acc_z), mode = "time", id = "<an id>", shade_by = "cluster_k4", fs = <Hz>)
    named <- name_clusters(res$cl, k = 4, names = c(`1` = "...", ...)); time_budget(named)

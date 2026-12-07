@@ -19,6 +19,14 @@
 #                   corrected for K and n), as used via NbClust by
 #                   Ratsimbazafindranahaka et al. 2024. Highest wins. Undefined
 #                   at K = 1, and on large n it often keeps rising with K.
+#   db              Davies-Bouldin index (Davies & Bouldin 1979): for each
+#                   cluster, its worst "overlap" with another cluster
+#                   ((spread of A + spread of B) / distance between their
+#                   centres), averaged over clusters. LOWEST wins. Undefined
+#                   at K = 1. Like CH it compares spread within clusters with
+#                   distance between them, but it looks at each cluster's
+#                   closest neighbour, so one pair of overlapping clusters
+#                   (e.g. two kinds of Standing) makes it worse.
 #   silhouette      Mean silhouette width (Rousseeuw 1987), as used via
 #                   factoextra by Di Clemente et al. 2025. Highest wins.
 #                   Undefined at K = 1; tends to favour K = 2 when one split
@@ -27,6 +35,7 @@
 # References
 #   Tibshirani R, Walther G, Hastie T (2001) J R Stat Soc B 63:411-423.
 #   Calinski T, Harabasz J (1974) Commun Stat 3:1-27.
+#   Davies DL, Bouldin DW (1979) IEEE Trans Pattern Anal Mach Intell 1:224-227.
 #   Rousseeuw PJ (1987) J Comput Appl Math 20:53-65.
 
 # Gap statistic for K = 1..k_max with k-means. spaceH0 = "scaledPCA" draws the
@@ -64,6 +73,22 @@
   (b / (k - 1)) / (w / (n - k))
 }
 
+# Davies-Bouldin index for one partition (NA for K = 1). Spread s_i = mean
+# Euclidean distance of a cluster's points to its centre; for each cluster
+# take max over j of (s_i + s_j) / distance(centre_i, centre_j); average.
+.db_index <- function(X, cl) {
+  k <- length(unique(cl))
+  if (k < 2 || k >= nrow(X)) return(NA_real_)
+  sz <- as.vector(table(cl))
+  cen <- rowsum(X, cl) / sz
+  d_own <- sqrt(rowSums((X - cen[as.character(cl), , drop = FALSE])^2))
+  s <- as.vector(rowsum(d_own, cl)) / sz
+  m <- as.matrix(stats::dist(cen))
+  r <- outer(s, s, "+") / m
+  diag(r) <- NA
+  mean(apply(r, 1, max, na.rm = TRUE))
+}
+
 # Mean silhouette width for one partition, on a random subsample (distances are
 # n^2), NA for K = 1.
 .silhouette_mean <- function(X, cl, max_n = 2000, seed = 123) {
@@ -76,12 +101,12 @@
 }
 
 # One row per rule with the K it picks, from a per-K table holding any of the
-# columns stability (+ stable_tol), gap / gap_se, ch, silhouette.
+# columns stability (+ stable_tol), gap / gap_se, ch, db, silhouette.
 .k_rules <- function(tab, stable_tol = 0.05, gap_k = NULL) {
-  pick_max <- function(col) {
+  pick_max <- function(col, best = which.max) {
     v <- tab[[col]]
     if (is.null(v) || all(is.na(v))) return(NA_integer_)
-    as.integer(tab$k[which.max(v)])
+    as.integer(tab$k[best(v)])
   }
   ls <- NA_integer_
   if (!is.null(tab$stability) && any(!is.na(tab$stability))) {
@@ -90,9 +115,10 @@
     ls <- as.integer(max(tab$k[ok][near]))
   }
   tibble::tibble(
-    rule = c("largest_stable", "gap", "ch", "silhouette"),
-    k = c(ls, if (is.null(gap_k)) NA_integer_ else as.integer(gap_k), pick_max("ch"), pick_max("silhouette")),
-    can_return_1 = c(FALSE, TRUE, FALSE, FALSE)
+    rule = c("largest_stable", "gap", "ch", "db", "silhouette"),
+    k = c(ls, if (is.null(gap_k)) NA_integer_ else as.integer(gap_k), pick_max("ch"),
+          pick_max("db", which.min), pick_max("silhouette")),
+    can_return_1 = c(FALSE, TRUE, FALSE, FALSE, FALSE)
   )
 }
 
@@ -103,6 +129,7 @@
   panels <- c(stability = "Stability across individuals (ARI)",
               gap = "Gap statistic (+/- 1 SE)",
               ch = "Calinski-Harabasz index",
+              db = "Davies-Bouldin index (lower = better)",
               silhouette = "Mean silhouette width",
               ari_labels = "Agreement with labels (ARI) - not a rule")
   have <- intersect(names(panels), names(k_choice))
@@ -129,8 +156,8 @@
     ggplot2::labs(x = "Number of clusters (K)", y = NULL,
                   title = "Which K does each label-free rule choose?",
                   subtitle = paste0("Orange: the K each rule picks.\n",
-                                    "Stability: largest K within ", stable_tol, " of the maximum. ",
-                                    "CH, silhouette: highest value.\n",
+                                    "Stability: largest K within ", stable_tol, " of the maximum.\n",
+                                    "CH, silhouette: highest value. Davies-Bouldin: lowest.\n",
                                     "Gap: smallest K with gap(K) >= gap(K+1) - SE; the only rule that can pick K = 1.")) +
     ggplot2::theme_bw() +
     ggplot2::theme(strip.text = ggplot2::element_text(hjust = 0), panel.grid.minor = ggplot2::element_blank())

@@ -14,7 +14,7 @@ source(here::here("02_r_scripts/00_setup.R"))
 
 # ── step 1: load what we need (done for you) ─────────────────────────────────
 feats <- read_tidy("features_vultures") # one row per 5 s bout, has `label`
-res <- read_tidy("pipeline_vultures") # last 07_cluster.R run
+res <- read_tidy("pipeline_vultures_laplacian") # 07_cluster.R run with RUN_NAME "laplacian"
 chosen <- res$selected$selected$feature # the 3 features it chose
 chosen
 

@@ -22,7 +22,7 @@
 #
 # Choosing K without labels: every rule in choose_k.R is computed over the
 # whole range (stability across individuals, gap statistic, Calinski-Harabasz,
-# silhouette) and reported side by side in $k_rules; none is privileged.
+# Davies-Bouldin, silhouette) and reported side by side in $k_rules; none is privileged.
 #
 # Also per K, label-free:
 #   id_dependence  Bias-corrected Cramer's V (Bergsma 2013) between cluster
@@ -45,6 +45,13 @@
 #'      a good feature takes similar values in windows that are similar
 #'      overall (neighbours in a k-nearest-neighbour graph of the windows).
 #'      Lower score = more relevant.
+#'      Or (relevance = "mcfs") by Multi-Cluster Feature Selection (Cai et al.
+#'      2010; .mcfs_score() in screen_features.R): from the same graph, find
+#'      the main directions along which windows fall into groups (several at
+#'      once, small groups included), then rank features by how early a
+#'      lasso picks them to describe any of those directions. The review of
+#'      Solorio-Fernandez et al. 2020 found multi-cluster methods like this
+#'      among the best. Needs the glmnet package.
 #'   2. Near-copies. Walk down that ranking and keep a feature only if it is not
 #'      a near-copy (|Spearman rho| >= cor_threshold) of one already kept. So
 #'      of each set of copies, the most relevant one stays. Relevance BEFORE
@@ -77,7 +84,11 @@
 #' @param k           K values for the stability check in step 3.
 #' @param cor_threshold Near-copy threshold.
 #' @param norm_method Normalisation (as cluster_bouts()).
-#' @param laplacian_k Neighbours in the Laplacian-score graph.
+#' @param relevance   "laplacian" (default) or "mcfs": how step 1 ranks.
+#' @param laplacian_k Neighbours in the graph (both relevance methods).
+#' @param mcfs_k      MCFS only: number of graph eigenvectors, i.e. how many
+#'                    groups to describe (Cai et al. use the expected number
+#'                    of clusters). Default: max(k).
 #' @param n_folds     Folds by individual.
 #' @param stable_tol  Tolerance for "as stable as the best".
 #' @param id_flag     id_share at or above which a feature is flagged.
@@ -88,11 +99,12 @@
 #' @return A "feature_selection" object:
 #'   $selected  the chosen features in relevance order (pass the object, or
 #'              this, to cluster_bouts()): rank, feature, family, stream,
-#'              name, laplacian, id_share, id_flag, onboard (what computing it
+#'              name, laplacian (or mcfs), id_share, id_flag, onboard (what computing it
 #'              on a tag needs; see feature_costs.R)
 #'   $ranking   every feature: relevance rank, status ("selected",
 #'              "near_copy" of `copy_of`, "beyond_n", "id_driven",
-#'              "unusable"), laplacian, id_share, onboard
+#'              "unusable"), laplacian (and mcfs with relevance = "mcfs"),
+#'              id_share, onboard
 #'   $n_curve   stability for every n and K; $n_summary mean over K per n
 #'   $settings  arguments, chosen n, run time.
 #'   print(x); plot(x) (stability against n).
@@ -105,7 +117,9 @@ select_features <- function(data,
                             k = 2:8,
                             cor_threshold = 0.9,
                             norm_method = c("RobustSigmoid", "zScore", "Sigmoid", "MinMax", "MaxAbs"),
+                            relevance = c("laplacian", "mcfs"),
                             laplacian_k = 10,
+                            mcfs_k = NULL,
                             n_folds = 5,
                             stable_tol = 0.05,
                             id_flag = 0.5,
@@ -117,6 +131,8 @@ select_features <- function(data,
   say <- function(...) if (verbose) rlang::inform(paste0(...))
   t0 <- Sys.time()
   norm_method <- match.arg(norm_method)
+  relevance <- match.arg(relevance)
+  mcfs_k <- mcfs_k %||% max(k)
   if (inherits(data, "feature_screen")) {
     rlang::abort("select_features() now takes the feature table (calc_features() output), not a screen.")
   }
@@ -142,11 +158,18 @@ select_features <- function(data,
       length(unique(ids)), " individuals)",
       if (length(unusable)) paste0("; ", length(unusable), " constant or empty, ignored") else "", ".")
 
-  # ---- step 1: relevance (Laplacian score) ------------------------------------------
+  # ---- step 1: relevance (Laplacian score or MCFS) ----------------------------------
   red <- .redundancy_groups(X, cor_threshold, prefer = rep_prefer)
   graph_cols <- red$feature[red$is_representative]
   lap <- .laplacian_score(Xn, graph_cols = graph_cols, k = laplacian_k)
-  ord <- names(sort(lap, na.last = TRUE))
+  mcfs <- NULL
+  if (relevance == "laplacian") {
+    ord <- names(sort(lap, na.last = TRUE)) # low = relevant
+  } else {
+    say("Step 1: MCFS with ", mcfs_k, " graph eigenvectors ...")
+    mcfs <- .mcfs_score(Xn, graph_cols = graph_cols, k = laplacian_k, n_eig = mcfs_k)
+    ord <- use[order(-mcfs, -attr(mcfs, "tiebreak"))] # high = relevant
+  }
 
   # ---- flag: share of variation between individuals ---------------------------------
   id_share <- vapply(use, function(f) .eta2(Xn[, f], ids), numeric(1))
@@ -168,7 +191,7 @@ select_features <- function(data,
     }
     kept <- c(kept, f)
   }
-  say("Step 1-2: ranked by Laplacian score; ", length(kept), " are not near-copies of a more relevant feature.")
+  say("Step 1-2: ranked by ", if (relevance == "mcfs") "MCFS" else "Laplacian score", "; ", length(kept), " are not near-copies of a more relevant feature.")
 
   # ---- step 3: how many --------------------------------------------------------------
   Z_all <- scale(Xn[, kept, drop = FALSE]); Z_all[!is.finite(Z_all)] <- 0
@@ -211,6 +234,7 @@ select_features <- function(data,
     stream = vapply(parts, `[`, character(1), 2),
     name = vapply(parts, `[`, character(1), 3),
     laplacian = unname(lap[use]),
+    mcfs = if (is.null(mcfs)) NA_real_ else unname(mcfs[use]),
     relevance_rank = match(use, ord),
     status = unname(status[use]),
     copy_of = unname(copy_of[use]),
@@ -224,13 +248,17 @@ select_features <- function(data,
   }
   selected <- ranking[ranking$status %in% "selected", ]
   selected <- dplyr::mutate(selected, rank = dplyr::row_number(), .before = 1) |>
-    dplyr::select("rank", "feature", "family", "stream", "name", "laplacian", "id_share", "id_flag", "onboard")
+    dplyr::select("rank", "feature", "family", "stream", "name",
+                  dplyr::all_of(if (relevance == "mcfs") "mcfs" else "laplacian"),
+                  "id_share", "id_flag", "onboard")
+  if (relevance == "laplacian") ranking$mcfs <- NULL
 
   runtime <- as.numeric(difftime(Sys.time(), t0, units = "secs"))
   out <- structure(list(
     selected = selected, ranking = ranking, n_curve = n_curve, n_summary = n_summary,
     settings = list(n = n, n_chosen = n_use, rule = rule, n_grid = grid, k = k, cor_threshold = cor_threshold,
-                    norm_method = norm_method, laplacian_k = laplacian_k, n_folds = n_folds,
+                    norm_method = norm_method, relevance = relevance, laplacian_k = laplacian_k,
+                    mcfs_k = if (relevance == "mcfs") attr(mcfs, "n_eig") else NA_integer_, n_folds = n_folds,
                     stable_tol = stable_tol, id_flag = id_flag, drop_id_driven = drop_id_driven,
                     n_candidates = length(use), n_non_copy = length(kept), id_col = id_col, seed = seed,
                     runtime_s = runtime)
@@ -254,6 +282,7 @@ select_features <- function(data,
 print.feature_selection <- function(x, ...) {
   s <- x$settings
   cat("<feature_selection>", s$n_chosen, "of", s$n_candidates, "features;", s$rule, "\n")
+  cat("  Relevance:", if (identical(s$relevance, "mcfs")) paste0("MCFS (", s$mcfs_k, " eigenvectors)") else "Laplacian score", "\n")
   cat("  Not near-copies of a more relevant feature:", s$n_non_copy, "\n")
   if (!is.null(x$n_summary)) {
     cat("  Mean stability over K by number of features:",
@@ -324,7 +353,7 @@ cluster_bouts <- function(data,
                           stable_tol = 0.05,
                           gap_B = 20,
                           nstart = 20,
-                          k_rule = c("max", "largest_stable", "gap", "ch", "silhouette"),
+                          k_rule = c("max", "largest_stable", "gap", "ch", "db", "silhouette"),
                           seed = 123,
                           verbose = TRUE) {
   say <- function(...) if (verbose) rlang::inform(paste0(...))
@@ -389,8 +418,9 @@ cluster_bouts <- function(data,
     k_table <- dplyr::left_join(k_table, gap$table[c("k", "gap", "gap_se")], by = "k")
     if (gap$k == 1) say("  Gap statistic picks K = 1: no cluster structure beyond a single group.")
   }
-  say("Calinski-Harabasz, silhouette, dependence on individual ...")
+  say("Calinski-Harabasz, Davies-Bouldin, silhouette, dependence on individual ...")
   k_table$ch <- vapply(cl_mat, function(cl) .ch_index(Xr, cl), numeric(1))
+  k_table$db <- vapply(cl_mat, function(cl) .db_index(Xr, cl), numeric(1))
   k_table$silhouette <- vapply(cl_mat, function(cl) .silhouette_mean(Xr, cl, seed = seed), numeric(1))
   k_table$id_dependence <- vapply(cl_mat, function(cl) .cramers_v(cl, ids), numeric(1))
   k_rules <- .k_rules(k_table, stable_tol = stable_tol, gap_k = gap$k)

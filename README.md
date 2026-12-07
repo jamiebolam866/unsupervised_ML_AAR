@@ -11,7 +11,7 @@ accelerometry, and on stubble quail ODBA from Druid tags.
 | Folder | Contents |
 |---|---|
 | `00_raw_data/` | Raw data, never edited. `quail/` holds a snapshot of `odba_native.rds` from the stubble_quail project (see `quail/SOURCE.md`) |
-| `01_tidy_data/` | Tidy tsibbles (`<dataset>_tsbl.rds`), features (`features_<dataset>.rds`), screens (`screen_<dataset>_<norm>.rds`), pipeline runs (`pipeline_<dataset>.rds`) |
+| `01_tidy_data/` | Tidy tsibbles (`<dataset>_tsbl.rds`), features (`features_<dataset>.rds`), screens (`screen_<dataset>_<norm>.rds`), pipeline runs (`pipeline_<dataset>_<run>.rds`) |
 | `02_r_scripts/` | Numbered analysis scripts; `R/` holds functions only |
 | `03_plots/<script>/` | Figures and tables, one subfolder per script (`screen/`, `screen2/` = earlier runs) |
 | `04_reports/`, `99_other/` | Reports; anything else |
@@ -32,7 +32,8 @@ accelerometry, and on stubble quail ODBA from Druid tags.
 | `04_features.R` | `calc_features()` for every dataset; DBA window sensitivity | `features_<dataset>` |
 | `05_projection.R` | `project_features()` / `explore_features()` | (exploration) |
 | `06_screen.R` | `screen_features()`, clusters in the signals, distributions | `screen_<dataset>_<norm>` |
-| `07_cluster.R` | The thin pipeline: select, cluster, evaluate, interpret (k-means; vultures and cats) | `pipeline_<dataset>` |
+| `07_cluster.R` | The thin pipeline: select, cluster, evaluate, interpret (k-means; vultures and cats) | `pipeline_<dataset>_<run>` |
+| `practice/` | Coding practice and one-off checks: `p01` Flapping and rhythm features; `p02` why MCFS ranks features worse than the Laplacian score (needs both 07 runs) | `03_plots/practice/` |
 
 ## Functions (`02_r_scripts/R/`)
 
@@ -45,7 +46,7 @@ accelerometry, and on stubble quail ODBA from Druid tags.
 | `explore_features.R` | `explore_features()` (Shiny) |
 | `winlen_sensitivity.R` | `winlen_sensitivity()` |
 | `screen_features.R` | `screen_features()`, `plot()` method, `add_clusters()`, `plot_feature_dist()` |
-| `choose_k.R` | Label-free rules for the number of clusters: stability, gap statistic, Calinski-Harabasz, silhouette |
+| `choose_k.R` | Label-free rules for the number of clusters: stability, gap statistic, Calinski-Harabasz, Davies-Bouldin, silhouette |
 | `cluster_bouts.R` | `select_features()` (stage 3), `cluster_bouts()` (stage 4) |
 | `feature_costs.R` | `feature_costs()`, `plot_feature_costs()`: time per window per feature set, and what each feature needs on a tag |
 | `evaluate_clusters.R` | `window_labels()`, `evaluate_clusters()`, `rf_ceiling()`, `evaluate_selection()` (stage 5) |
@@ -73,7 +74,9 @@ What happens, step by step, for one dataset:
 1. **Select (stage 3).** Nothing about behaviour is used:
    - *relevance*: every feature is ranked by its Laplacian score, which is
      low when the feature takes similar values in windows that are similar
-     overall;
+     overall. Alternative (`relevance = "mcfs"`, needs glmnet): Multi-Cluster
+     Feature Selection, which ranks features by how well they describe
+     several groupings of the windows at once;
    - *near-copies*: going down that ranking, a feature is skipped if it is a
      near-copy (|Spearman rho| >= 0.9) of one already kept, so of each set of
      copies the most relevant stays;
@@ -97,9 +100,11 @@ What happens, step by step, for one dataset:
    - *gap*: the smallest K that clusters clearly better than structureless
      data. This is the only rule that can answer K = 1 ("one behaviour");
    - *Calinski-Harabasz*, *silhouette*: the K with the best ratio of between-
-     to within-cluster spread.
+     to within-cluster spread;
+   - *Davies-Bouldin*: the K whose clusters overlap their closest neighbour
+     least (lowest index).
 
-   `plot(cl, "k")` shows all four.
+   `plot(cl, "k")` shows all five.
 5. **Evaluate (stage 5).** Only now are the labels joined. For every K:
    - agreement with the labels (ARI, V-measure);
    - macro-F1 after naming each cluster by its majority behaviour. This is
@@ -119,10 +124,13 @@ What happens, step by step, for one dataset:
 
 ### Reading the outputs, in order
 
-Everything for one dataset is in `03_plots/07_cluster/<dataset>/`. **Start
-with `summary.txt`**: it answers the seven questions below in plain sentences
-(`summarise_pipeline(read_tidy("pipeline_<dataset>"))` prints it again, or for
-another K). Then open the files for the questions you want to look at more
+Everything for one dataset and run is in `03_plots/07_cluster/<dataset>/<run>/`,
+where `<run>` is `RUN_NAME` in `07_cluster.R` (by default the relevance
+method, e.g. `laplacian` or `mcfs`), so runs with different settings sit side
+by side instead of overwriting each other. **Start with `summary.txt`**: it
+answers the seven questions below in plain sentences
+(`summarise_pipeline(read_tidy("pipeline_<dataset>_<run>"))` prints it again,
+or for another K). Then open the files for the questions you want to look at more
 closely; each step answers one question.
 
 | # | Question | Look at | What to look for |
@@ -136,8 +144,8 @@ closely; each step answers one question.
 | 7 | Do the clusters make sense in the raw signal? | R: `add_clusters()` + `plot_signal()` | Look at a few windows per cluster, then `name_clusters()` |
 
 K in the file names is the default K: the largest K any rule picked
-(over-cluster, then name). `rules_all.csv` (one level up) puts every dataset
-side by side. Feature costs are in `03_plots/04_features/costs_*`.
+(over-cluster, then name). `rules_all_<run>.csv` (two levels up) puts every
+dataset side by side. Feature costs are in `03_plots/04_features/costs_*`.
 
 ARI appears in two roles. *Stability* is an ARI between two clusterings of
 held-out animals (no labels). Columns called `ari` compare clusters with the
